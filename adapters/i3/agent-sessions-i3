@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""i3 adapter for agent-sessiond (spike).
+
+  agent-sessions-i3 blocks     print an i3bar JSON array: one chip per agent session
+  agent-sessions-i3 pick [ID] [--at X,Y]
+                               rofi (or dmenu) list with details; focus the chosen
+                               session (ID: preselect it; X,Y: bar click to pop up above)
+  agent-sessions-i3 next       focus the session that most needs you
+  agent-sessions-i3 focus ID   focus one session by id
+  agent-sessions-i3 watch      follow i3 focus and tell the daemon what you look at
+
+Reads $XDG_RUNTIME_DIR/agent-sessiond/sessions.json. The only thing it sends to
+the daemon is a Focus event (from `watch`), which drives the "unseen" state.
+"""
+
+import glob
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agent-sessiond-{os.getuid()}"
+OUT_DIR = os.environ.get("AGENT_SESSIOND_DIR") or os.path.join(RUNTIME, "agent-sessiond")
+DATA = os.path.join(OUT_DIR, "sessions.json")
+SOCK = os.path.join(OUT_DIR, "events.sock")
+
+MAX_CHIPS = int(os.environ.get("AGENT_SESSIONS_MAX_CHIPS", "12"))
+TITLE_LEN = int(os.environ.get("AGENT_SESSIONS_TITLE_LEN", "0"))  # 0: icons only
+ICON = "\U000f06a9"   # nf-md-robot
+PIN = "\U000f0403"    # nf-md-pin
+THEME = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agent-sessions.rasi")
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+C = {  # Dracula-ish, readable on i3bar's black
+    "waiting": "#FF5555", "unseen": "#8BE9FD", "working": "#F1FA8C", "idle": "#6C7086",
+    "text": "#F8F8F2", "dim": "#8A8FA3", "sub": "#BD93F9", "cmd": "#50FA7B", "mark": "#FFB86C",
+}
+
+# i3-msg finds i3 via DISPLAY; services started before i3 may lack it.
+if not os.environ.get("I3SOCK"):
+    socks = glob.glob(os.path.join(RUNTIME, "i3", "ipc-socket.*"))
+    if socks and not os.environ.get("DISPLAY"):
+        os.environ["I3SOCK"] = max(socks, key=os.path.getmtime)
+
+
+# ------------------------------------------------------------------ data
+
+def load():
+    try:
+        with open(DATA, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def age(ms):
+    s = max(0, int(time.time() - ms / 1000))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    if s < 86400:
+        return f"{s // 3600}h"
+    return f"{s // 86400}d"
+
+
+def kind(s):
+    """Display bucket: waiting > unseen (finished, not looked at) > working > idle."""
+    if s["state"] == "waiting":
+        return "waiting"
+    if s["state"] == "working":
+        return "working"
+    return "unseen" if s.get("unseen") else "idle"
+
+
+RANK = {"waiting": 0, "unseen": 1, "working": 2, "idle": 3}
+
+
+def ordered(sessions):
+    return sorted(sessions, key=lambda s: (RANK[kind(s)], not s.get("mark"), -s["state_since_ms"]))
+
+
+def glyph(s):
+    return (s.get("icon") or {}).get("glyph") or ICON
+
+
+def esc(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def short(text, n=TITLE_LEN):
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def extras(s, markup=True):
+    """Little badges: +N subagents, ›N running shell commands, pin for a mark."""
+    parts = []
+    n_sub, n_cmd = len(s.get("subagents") or []), s.get("commands") or 0
+    if n_sub:
+        parts.append((C["sub"], f"+{n_sub}"))
+    if n_cmd:
+        parts.append((C["cmd"], f"›{n_cmd}"))
+    if s.get("mark"):
+        parts.append((C["mark"], PIN))
+    if not markup:
+        return " ".join(p for _, p in parts)
+    return "".join(f' <span foreground="{c}">{esc(p)}</span>' for c, p in parts)
+
+
+# ------------------------------------------------------------------ bar
+
+def chip(s):
+    k = kind(s)
+    spin = SPINNER[int(time.time()) % len(SPINNER)] if k == "working" else ""
+    title_attrs = f'foreground="{C["text"] if k != "idle" else C["dim"]}"'
+    if k in ("waiting", "unseen"):
+        title_attrs += ' weight="bold"'
+    if s.get("focused"):
+        title_attrs += ' underline="single"'
+    title = f' <span {title_attrs}>{esc(short(s["title"]))}</span>' if TITLE_LEN else ""
+    icon_attrs = f'foreground="{C[k]}"' + (' underline="single"' if s.get("focused") else "")
+    text = f'<span {icon_attrs}>{glyph(s)}</span>{spin and f"<span foreground=\"{C[k]}\">{spin}</span>"}{title}{extras(s)}'
+    block = {"full_text": text, "markup": "pango", "name": "agent_sessions", "instance": s["id"],
+             "separator": False, "separator_block_width": 14}
+    if k == "waiting":
+        block["urgent"] = True
+    return block
+
+
+def cmd_blocks():
+    doc = load()
+    base = {"name": "agent_sessions", "markup": "pango"}
+    if doc is None:
+        out = [{**base, "instance": "none", "full_text": f'<span foreground="{C["idle"]}">{ICON} off</span>'}]
+    elif not doc["sessions"]:
+        out = [{**base, "instance": "none", "full_text": f'<span foreground="{C["idle"]}">{ICON} –</span>'}]
+    else:
+        # Stable left-to-right order (by start time): every icon keeps its place,
+        # only colours change. Priority order is for the picker.
+        sessions = sorted(doc["sessions"], key=lambda s: s.get("started_ms") or 0)
+        # Everything that wants attention, is busy, or is marked always gets a chip;
+        # plain idle sessions fill the remaining slots and the rest collapse.
+        loud = [s for s in sessions if kind(s) != "idle" or s.get("mark")]
+        quiet = [s for s in sessions if s not in loud]
+        room = max(0, MAX_CHIPS - len(loud))
+        out = [chip(s) for s in loud + quiet[:room]]
+        hidden = len(quiet) - room
+        if hidden > 0:
+            out.append({**base, "instance": "more", "separator": False, "separator_block_width": 14,
+                        "full_text": f'<span foreground="{C["idle"]}">·{hidden}</span>'})
+    out[-1].pop("separator", None)
+    out[-1].pop("separator_block_width", None)
+    print(json.dumps(out, ensure_ascii=False))
+
+
+# ------------------------------------------------------------------ i3
+
+def i3(*args):
+    return subprocess.run(["i3-msg", *args], capture_output=True, text=True).stdout
+
+
+def leaves(node):
+    if node.get("window"):
+        yield node
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        yield from leaves(child)
+
+
+def title_matches(window_name, title):
+    return bool(title) and (window_name == title or window_name.endswith(" " + title))
+
+
+def window_for(session, tree=None):
+    """i3 criteria for the session's window, or None."""
+    wid = (session.get("window") or {}).get("x11_window_id")
+    tree = tree or json.loads(i3("-t", "get_tree"))
+    for leaf in leaves(tree):
+        if wid and leaf.get("window") == wid:
+            return f"[con_id={leaf['id']}]"
+    # Fallback for terminals without WINDOWID (gnome-terminal): Claude Code puts
+    # the session title into the terminal title.
+    for leaf in leaves(tree):
+        if title_matches(leaf.get("name") or "", session.get("title") or ""):
+            return f"[con_id={leaf['id']}]"
+    return None
+
+
+def session_for_window(leaf, sessions):
+    for s in sessions:
+        if (s.get("window") or {}).get("x11_window_id") == leaf.get("window"):
+            return s
+    for s in sessions:
+        if title_matches(leaf.get("name") or "", s.get("title") or ""):
+            return s
+    return None
+
+
+def focus(session):
+    crit = window_for(session)
+    if crit:
+        try:
+            if all(r.get("success") for r in json.loads(i3(f"{crit} focus"))):
+                return True
+        except ValueError:
+            pass
+    subprocess.run(["notify-send", "-a", "agent-sessiond", "agent-sessiond",
+                    f"no window found for “{session.get('title')}”"])
+    return False
+
+
+# ------------------------------------------------------------------ picker
+
+def row(s, markup):
+    """One picker entry: headline + a detail line (rofi), or one plain line (dmenu)."""
+    k = kind(s)
+    head_bits = [s["project"], f"{k} {age(s['state_since_ms'])}"]
+    detail = [f"{PIN} {s['mark']}"] if s.get("mark") else []  # first, so it never gets cut off
+    if k == "waiting" and s.get("message"):
+        detail.append(f"needs you: {short(s['message'], 70)}")
+    elif k == "working" and s.get("activity"):
+        detail.append(short(s["activity"], 60))
+    for sub in s.get("subagents") or []:
+        detail.append(f"+{sub['type']}" + (f": {sub['activity']}" if sub.get("activity") else ""))
+    if s.get("commands"):
+        detail.append(f"›{s['commands']} running command" + ("s" if s["commands"] > 1 else ""))
+    if s.get("last_prompt"):
+        detail.append(f"“{short(s['last_prompt'], 90)}”")
+    if not markup:
+        return f"{glyph(s)} {s['title']}  ·  " + "  ·  ".join(head_bits + detail)
+    weight = ' weight="bold"' if k in ("waiting", "unseen") else ""
+    return (f'<span foreground="{C[k]}">{glyph(s)}</span>  '
+            f'<span{weight}>{esc(s["title"])}</span>'
+            f'   <span foreground="{C[k]}">{esc(head_bits[1])}</span>'
+            f'  <span foreground="{C["dim"]}">{esc(head_bits[0])}</span>'
+            f'\n      <span foreground="{C["dim"]}" font="JetBrainsMono Nerd Font 13">{esc("   ·   ".join(detail) or " ")}</span>')
+
+
+POPUP_W, MARGIN = 1040, 16
+
+
+def popup_placement(at):
+    """rofi args that put the popup right above a bar click at absolute X,Y."""
+    if not at:  # keyboard: bottom centre of the monitor with the focused window
+        return ["-m", "-4", "-theme-str", "window { location: south; anchor: south; y-offset: -48px; }"]
+    x, y = at
+    for out in json.loads(i3("-t", "get_outputs")):
+        r = out.get("rect") or {}
+        if out.get("active") and r["x"] <= x < r["x"] + r["width"] and r["y"] <= y < r["y"] + r["height"]:
+            xo = min(max(MARGIN, x - r["x"] - POPUP_W // 2), r["width"] - POPUP_W - MARGIN)
+            yo = (r["y"] + r["height"] - y) + 24  # bar height-ish above the click
+            return ["-m", out["name"], "-theme-str",
+                    f"window {{ location: south west; anchor: south west; x-offset: {xo}px; y-offset: -{yo}px; }}"]
+    return ["-m", "-3"]
+
+
+def cmd_pick(preselect=None, at=None):
+    doc = load() or {"sessions": []}
+    sessions = ordered(doc["sessions"])
+    sel = next((i for i, s in enumerate(sessions) if s["id"] == preselect), 0)
+    if not sessions:
+        subprocess.run(["notify-send", "-a", "agent-sessiond", "agent-sessiond", "no running agent sessions"])
+        return 1
+    if shutil.which("rofi"):
+        # Rows are two lines, so entries are separated by \x1f instead of newlines.
+        r = subprocess.run(["rofi", "-dmenu", "-i", "-markup-rows", "-no-custom", "-format", "i",
+                            "-sep", "\x1f", "-eh", "2", "-selected-row", str(sel),
+                            "-p", f"{ICON} agents", "-theme", THEME, *popup_placement(at),
+                            # single click opens (rofi's default is double click); hover highlights
+                            "-hover-select", "-me-select-entry", "", "-me-accept-entry", "MousePrimary"],
+                           input="\x1f".join(row(s, True) for s in sessions), capture_output=True, text=True)
+        pick = r.stdout.strip()
+        idx = int(pick) if pick.isdigit() else -1
+    else:
+        lines = [row(s, False) for s in sessions]
+        r = subprocess.run(["dmenu", "-b", "-i", "-l", str(min(20, len(lines))), "-p", "agents",
+                            "-fn", "JetBrainsMono Nerd Font:size=13",
+                            "-nb", "#1e1f29", "-nf", "#f8f8f2", "-sb", "#44475a", "-sf", "#ffffff"],
+                           input="\n".join(lines), capture_output=True, text=True)
+        choice = r.stdout.rstrip("\n")
+        idx = lines.index(choice) if choice in lines else -1
+    if 0 <= idx < len(sessions):
+        return 0 if focus(sessions[idx]) else 1
+    return 1
+
+
+def cmd_next():
+    doc = load() or {"sessions": []}
+    for s in ordered(doc["sessions"]):
+        if kind(s) != "working":
+            return 0 if focus(s) else 1
+    return 1
+
+
+def cmd_focus(sid):
+    for s in (load() or {"sessions": []})["sessions"]:
+        if s["id"] == sid:
+            return 0 if focus(s) else 1
+    return 1
+
+
+# ------------------------------------------------------------------ watcher
+
+def tell_daemon(sid):
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.3)
+        s.connect(SOCK)
+        s.sendall((json.dumps({"event": "Focus", "session_id": sid}) + "\n").encode())
+        s.close()
+    except OSError:
+        pass
+
+
+def cmd_watch():
+    """Follow i3 window focus; report which session (if any) is being looked at."""
+    last = object()
+
+    def report(leaf):
+        nonlocal last
+        s = session_for_window(leaf, (load() or {"sessions": []})["sessions"]) if leaf else None
+        sid = s["id"] if s else None
+        if sid != last:
+            tell_daemon(sid)
+            last = sid
+
+    tree = json.loads(i3("-t", "get_tree"))
+    report(next((l for l in leaves(tree) if l.get("focused")), None))
+    while True:
+        proc = subprocess.Popen(["i3-msg", "-t", "subscribe", "-m", '["window"]'],
+                                stdout=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            # "title" covers the gnome-terminal fallback: the focused window's
+            # title becomes the session title only after Claude sets it.
+            if ev.get("change") in ("focus", "title") and ev.get("container", {}).get("focused"):
+                report(ev["container"])
+        proc.wait()
+        time.sleep(2)  # i3 restarted; resubscribe
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+    if cmd in ("blocks", "block"):
+        cmd_blocks()
+        return 0
+    if cmd == "pick":
+        args, at = argv[2:], None
+        if "--at" in args:  # --at X,Y: absolute click position from the bar
+            i = args.index("--at")
+            try:
+                at = tuple(int(v) for v in args[i + 1].split(","))
+            except (IndexError, ValueError):
+                at = None
+            del args[i:i + 2]
+        return cmd_pick(args[0] if args else None, at)
+    if cmd == "next":
+        return cmd_next()
+    if cmd == "focus" and len(argv) > 2:
+        return cmd_focus(argv[2])
+    if cmd == "watch":
+        cmd_watch()
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

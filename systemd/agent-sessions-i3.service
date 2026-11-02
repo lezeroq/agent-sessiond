@@ -1,0 +1,9 @@
+[Unit]
+Description=agent-sessiond i3 focus watcher (drives the "unseen" state)
+After=agent-sessiond.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I @REPO@/adapters/i3/agent-sessions-i3 watch
+Restart=always
+RestartSec=3

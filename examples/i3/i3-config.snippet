@@ -1,0 +1,12 @@
+# ~/.config/i3/config (adjust the checkout path)
+
+# $mod+c: session list, $mod+z: jump to the session that needs you most
+bindsym $mod+c exec --no-startup-id ~/workspace/agent-sessiond/adapters/i3/agent-sessions-i3 pick
+bindsym $mod+z exec --no-startup-id ~/workspace/agent-sessiond/adapters/i3/agent-sessions-i3 next
+
+# Focus watcher (drives the "unseen" state); needs DISPLAY, so start it with i3.
+exec --no-startup-id sh -c 'systemctl --user import-environment DISPLAY XAUTHORITY; systemctl --user restart agent-sessions-i3.service'
+
+# Optional, for exact click-to-focus: a terminal that exports WINDOWID (alacritty, kitty).
+# Scale factor 1 keeps alacritty's fonts at plain 96 DPI on HiDPI panels.
+bindsym $mod+Return exec --no-startup-id env WINIT_X11_SCALE_FACTOR=1 alacritty

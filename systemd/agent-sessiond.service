@@ -1,0 +1,17 @@
+[Unit]
+Description=Agent session status daemon (Claude Code sessions for status bars)
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/mkdir -p %S/agent-sessiond
+ExecStart=/usr/bin/python3 -I @REPO@/agent_sessiond.py daemon
+EnvironmentFile=-%h/.config/agent-sessiond.env
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t %S/agent-sessiond
+
+[Install]
+WantedBy=default.target

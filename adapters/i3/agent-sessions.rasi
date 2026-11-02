@@ -1,0 +1,68 @@
+/* agent-sessiond picker theme for rofi (i3/X11 and Hyprland/Wayland alike).
+ * The adapter positions it right above the bar icon you clicked (or bottom centre for the keyboard). */
+
+* {
+    font:            "JetBrainsMono Nerd Font 15";
+    bg:              #1e1f29f2;
+    bg-alt:          #282a36;
+    sel:             #44475a;
+    fg:              #f8f8f2;
+    dim:             #8a8fa3;
+    accent:          #bd93f9;
+    background-color: transparent;
+    text-color:      @fg;
+}
+
+window {
+    width:            1040px;
+    background-color: @bg;
+    border:           2px;
+    border-color:     @sel;
+    border-radius:    12px;
+    padding:          14px;
+}
+
+mainbox {
+    spacing:  10px;
+    children: [ inputbar, listview ];
+}
+
+inputbar {
+    background-color: @bg-alt;
+    border-radius:    8px;
+    padding:          8px 12px;
+    spacing:          10px;
+    children:         [ prompt, entry ];
+}
+
+prompt {
+    text-color: @accent;
+}
+
+entry {
+    placeholder:       "type to filter · Enter focuses · Esc closes";
+    placeholder-color: @dim;
+}
+
+listview {
+    lines:        8;
+    columns:      1;
+    fixed-height: false;
+    dynamic:      true;
+    scrollbar:    false;
+    spacing:      6px;
+}
+
+element {
+    padding:       8px 12px;
+    border-radius: 8px;
+}
+
+element selected.normal, element selected.urgent, element selected.active {
+    background-color: @sel;
+}
+
+element-text {
+    markup:     true;
+    text-color: inherit;
+}
