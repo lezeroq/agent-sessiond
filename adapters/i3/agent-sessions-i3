@@ -439,11 +439,17 @@ def list_backups():
     return out
 
 
-def prune(keep, protected):
-    """Keep the newest `keep` backups (by name) plus `protected`; drop stale temp files."""
-    names = sorted(glob.glob(os.path.join(BACKUP_DIR, "*.json")))
-    keep_set = set(names[-max(1, keep):])
-    for path in names:
+def prune(keep, protected, latest=None):
+    """Keep the newest `keep` backups plus `protected`; drop stale temp files.
+
+    Newest by saved_ms, not by name: names are local time, which can go back (a
+    timezone change, NTP). Files that do not parse count as the oldest. `latest`,
+    the backup just written, always stays and takes one of the `keep` places."""
+    valid = [path for path, _ in list_backups()]
+    broken = sorted(set(glob.glob(os.path.join(BACKUP_DIR, "*.json"))) - set(valid))
+    others = [path for path in valid + broken if path != latest]
+    keep_set = {latest} | set(others[:max(1, keep) - 1]) if latest else set(others[:max(1, keep)])
+    for path in valid + broken:
         if path not in keep_set and path not in protected:
             with contextlib.suppress(OSError):
                 os.unlink(path)
@@ -500,12 +506,13 @@ def chip_count(backups, running, desktop):
     return len(missing(old[0][1], running)) if old else 0
 
 
-def rotate(desktop, running):
-    """Prune to AGENT_SESSIONS_BACKUPS; pre-restart backups stay while the chip shows."""
+def rotate(desktop, running, latest=None):
+    """Prune to AGENT_SESSIONS_BACKUPS; pre-restart backups stay while the chip shows.
+    `latest` (the backup just written) is never deleted."""
     backups = list_backups()
     protected = ({path for path, _ in pre_restart(backups, desktop)}
                  if chip_count(backups, running, desktop) > 0 else set())
-    prune(int_setting("AGENT_SESSIONS_BACKUPS", 10), protected)
+    prune(int_setting("AGENT_SESSIONS_BACKUPS", 10), protected, latest)
 
 
 def restore_chip(doc):
@@ -555,7 +562,7 @@ class AutoBackup:
             return None
         path = write_backup(entries, "auto", desktop, now_ms)
         self.last_auto_ms = now_ms
-        rotate(desktop, running_ids(doc))
+        rotate(desktop, running_ids(doc), path)
         return path
 
 
@@ -574,8 +581,8 @@ def cmd_save():
     if not entries:
         notify("no sessions to save")
         return 1
-    write_backup(entries, "manual", desktop, clock_ms())
-    rotate(desktop, running_ids(doc))
+    path = write_backup(entries, "manual", desktop, clock_ms())
+    rotate(desktop, running_ids(doc), path)
     notify(f"saved {len(entries)} sessions")
     return 0
 

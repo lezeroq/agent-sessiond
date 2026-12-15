@@ -64,6 +64,25 @@ class AutoBackupTest(Sandbox):
         self.assertEqual(self.a.list_backups()[0][1]["kind"], "manual")
         self.assertEqual(notes, ["saved 2 sessions"])
 
+    def future_backups(self):
+        for i in range(10):
+            self.a.write_backup([], "auto", self.d, self.T0 + 10**9 + i * 60_000)
+
+    def test_save_keeps_its_backup_when_the_clock_went_back(self):
+        self.future_backups()
+        write_json(os.path.join(self.out_dir, "sessions.json"), self.doc)
+        self.a.i3 = lambda *args: json.dumps(self.tree) if args == ("-t", "get_tree") else "[]"
+        self.a.notify = lambda msg: None
+        self.a.clock_ms = lambda: self.T0
+        self.a.cmd_save()
+        self.assertIn("manual", [b["kind"] for _, b in self.a.list_backups()])
+
+    def test_automatic_backup_kept_when_the_clock_went_back(self):
+        self.future_backups()
+        self.sample(self.T0)
+        path = self.sample(self.T0 + 30_000)
+        self.assertTrue(path and os.path.exists(path))
+
     def test_save_without_sessions_writes_nothing(self):
         write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": []})
         self.a.i3 = lambda *args: json.dumps(self.tree)

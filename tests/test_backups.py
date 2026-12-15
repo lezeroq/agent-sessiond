@@ -62,6 +62,26 @@ class StorageTest(Sandbox):
         self.assertEqual(sorted(os.listdir(a.BACKUP_DIR)),
                          sorted(os.path.basename(p) for p in [paths[0], *paths[2:]]))
 
+    def test_prune_orders_by_saved_ms_not_name(self):
+        a = self.adapter()
+        os.makedirs(a.BACKUP_DIR)
+        for name, saved in [("20300101-000000", 1_000), ("20200101-000000", 3_000), ("20250101-000000", 2_000)]:
+            write_json(os.path.join(a.BACKUP_DIR, name + ".json"),
+                       {"version": 1, "saved_ms": saved, "desktop": "d1", "kind": "auto", "sessions": []})
+        with open(os.path.join(a.BACKUP_DIR, "20990101-000000.json"), "w") as f:
+            f.write("not json")  # broken files count as the oldest
+        a.prune(2, set())
+        self.assertEqual(sorted(os.listdir(a.BACKUP_DIR)), ["20200101-000000.json", "20250101-000000.json"])
+
+    def test_backup_just_written_survives_a_clock_that_went_back(self):
+        a = self.adapter()
+        for i in range(10):
+            a.write_backup([entry("s1")], "auto", "d1", 2_000_000_000_000 + i * 60_000)
+        path = a.write_backup([entry("s1"), entry("s2")], "manual", "d1", 1_000_000_000_000)
+        a.rotate("d1", {"s1", "s2"}, path)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(len(a.list_backups()), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
