@@ -823,8 +823,9 @@ def json_lines(stream, deadline):
 
 
 def launch_and_place(sessions):
-    """Start a terminal per session and move each window to its workspace. Returns problems."""
-    problems = []
+    """Start a terminal per session and move each window to its workspace.
+    Returns (ids whose terminal started, problems)."""
+    started, problems = [], []
     try:
         existing_ws = {w["name"] for w in json.loads(i3("-t", "get_workspaces"))}
         active_outputs = {o["name"] for o in json.loads(i3("-t", "get_outputs")) if o.get("active")}
@@ -845,6 +846,7 @@ def launch_and_place(sessions):
         except (OSError, ValueError) as e:
             problems.append(f"{title}: cannot start: {e}")
             continue
+        started.append(s["id"])
         if s.get("workspace") is not None:
             waiting[f"agent-{s['id'][:8]}"] = s
 
@@ -886,7 +888,7 @@ def launch_and_place(sessions):
             if inst in waiting:
                 place(leaf["id"], waiting.pop(inst))
     problems += [f"{s.get('title') or s['id']}: window not placed" for s in waiting.values()]
-    return problems
+    return started, problems
 
 
 def recently_launched(now_ms):
@@ -992,16 +994,19 @@ def restore_locked(at):
     running = running_or_none()  # again: the list may have been open for a while
     if running is None:
         return 1
-    now = clock_ms()
-    todo = missing(backup, running | recently_launched(now))
+    todo = missing(backup, running | recently_launched(clock_ms()))
     if not todo:
         notify("all sessions in that backup are already running")
         return 0
-    note_launched([e["id"] for e in todo], now)  # first: a second click must not relaunch them
     if path in old:
         dismiss(desktop)
-    problems = launch_and_place(todo)
-    notify(f"restored {len(todo)} sessions" + "".join("\n" + p for p in problems))
+    # The lock keeps a second restore out while this runs; afterwards launched.json does,
+    # until the daemon sees the new sessions. Only terminals that started count: a failed
+    # one can be retried right away.
+    started, problems = launch_and_place(todo)
+    note_launched(started, clock_ms())
+    n = str(len(started)) if len(started) == len(todo) else f"{len(started)} of {len(todo)}"
+    notify(f"restored {n} sessions" + "".join("\n" + p for p in problems))
     return 0
 
 

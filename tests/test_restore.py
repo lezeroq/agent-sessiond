@@ -111,7 +111,7 @@ class LaunchTest(Sandbox):
     def test_new_window_moves_to_its_workspace_and_output(self):
         other = {**entry("11112222-3333", workspace=None, output=None), "cwd": self.folder}
         self.a.subscribe_windows = lambda: FakeSubscriber([{"success": True}, self.new_window(42, self.SID)])
-        self.assertEqual(self.a.launch_and_place([self.session, other]), [])
+        self.assertEqual(self.a.launch_and_place([self.session, other]), ([self.SID, other["id"]], []))
         self.assertEqual([cwd for _, cwd in self.spawned], [self.folder, self.folder])
         self.assertTrue(os.path.isdir(self.folder))
         self.assertEqual(self.commands, ['[con_id=42] move container to workspace "5"',
@@ -119,14 +119,14 @@ class LaunchTest(Sandbox):
 
     def test_window_that_never_shows_is_reported(self):
         self.a.subscribe_windows = lambda: FakeSubscriber([{"success": True}], eof=False)
-        self.assertEqual(self.a.launch_and_place([self.session]), [f"{self.SID}: window not placed"])
+        self.assertEqual(self.a.launch_and_place([self.session]), ([self.SID], [f"{self.SID}: window not placed"]))
         self.assertEqual(self.commands, [])
 
     def test_missed_event_is_caught_from_the_tree(self):
         self.a.subscribe_windows = lambda: FakeSubscriber([])
         self.tree = {"nodes": [{"id": 77, "window": 5, "nodes": [],
                                 "window_properties": {"instance": f"agent-{self.SID[:8]}"}}]}
-        self.assertEqual(self.a.launch_and_place([self.session]), [])
+        self.assertEqual(self.a.launch_and_place([self.session]), ([self.SID], []))
         self.assertEqual(self.commands[0], '[con_id=77] move container to workspace "5"')
 
     def test_folder_that_cannot_be_created_is_skipped(self):
@@ -135,9 +135,21 @@ class LaunchTest(Sandbox):
             pass
         bad = {**self.session, "cwd": os.path.join(blocker, "sub")}
         self.a.subscribe_windows = lambda: FakeSubscriber([])
-        problems = self.a.launch_and_place([bad])
-        self.assertEqual((self.spawned, len(problems)), ([], 1))
+        started, problems = self.a.launch_and_place([bad])
+        self.assertEqual((self.spawned, started, len(problems)), ([], [], 1))
         self.assertIn("cannot create", problems[0])
+
+    def test_terminal_that_fails_to_start_is_not_counted(self):
+        def spawn(cmd, cwd):
+            if "agent-11112222" in " ".join(cmd):
+                raise OSError("no such terminal")
+            self.spawned.append((cmd, cwd))
+        self.a.spawn = spawn
+        self.a.subscribe_windows = lambda: FakeSubscriber([self.new_window(42, self.SID)])
+        broken = {**entry("11112222-3333", workspace="6"), "cwd": self.folder}
+        started, problems = self.a.launch_and_place([self.session, broken])
+        self.assertEqual(started, [self.SID])
+        self.assertEqual(problems, ["11112222-3333: cannot start: no such terminal"])
 
 
 class RestoreFlowTest(Sandbox):
@@ -149,7 +161,7 @@ class RestoreFlowTest(Sandbox):
         a.write_backup([entry("s1"), entry("s2"), entry("s3")], "auto", "old", 1_000_000)
         a.write_backup([entry("s2")], "auto", self.d, 2_000_000)
         self.launched, self.notes, self.pick, self.rofi = [], [], "", None
-        a.launch_and_place = lambda ss: self.launched.extend(s["id"] for s in ss) or []
+        a.launch_and_place = lambda ss: (self.launched.extend(s["id"] for s in ss) or [s["id"] for s in ss], [])
         a.notify = self.notes.append
         which = mock.patch.object(a.shutil, "which", lambda name: "/usr/bin/" + name)
         which.start()
@@ -204,6 +216,13 @@ class RestoreFlowTest(Sandbox):
         self.a.run = pick_after_daemon_stops
         self.assertEqual(self.a.cmd_restore(), 1)
         self.assertEqual((self.launched, self.notes), ([], ["agent-sessiond is not running"]))
+
+    def test_failed_start_can_be_retried_and_is_not_counted(self):
+        self.a.launch_and_place = lambda ss: (["s1"], ["s3: cannot start: boom"])
+        self.pick = "1"
+        self.a.cmd_restore()
+        self.assertEqual(self.notes[-1], "restored 1 of 2 sessions\ns3: cannot start: boom")
+        self.assertEqual(self.a.recently_launched(self.a.clock_ms()), {"s1"})
 
     def test_chip_clicks_open_restore(self):
         calls = []
