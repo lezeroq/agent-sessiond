@@ -27,9 +27,55 @@ RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agent-sessiond-{os.getuid(
 OUT_DIR = os.environ.get("AGENT_SESSIOND_DIR") or os.path.join(RUNTIME, "agent-sessiond")
 DATA = os.path.join(OUT_DIR, "sessions.json")
 SOCK = os.path.join(OUT_DIR, "events.sock")
+# Same resolution as the daemon: backups and restore bookkeeping live next to its marks/icons.
+STATE_DIR = os.environ.get("AGENT_SESSIOND_STATE_DIR") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "agent-sessiond")
+BACKUP_DIR = os.path.join(STATE_DIR, "backups")
+ENV_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                        "agent-sessiond.env")
 
-MAX_CHIPS = int(os.environ.get("AGENT_SESSIONS_MAX_CHIPS", "12"))
-TITLE_LEN = int(os.environ.get("AGENT_SESSIONS_TITLE_LEN", "0"))  # 0: icons only
+
+# ------------------------------------------------------------------ settings
+# The adapter runs from the bar, from i3 keybindings and from a systemd unit,
+# each with its own environment; agent-sessiond.env configures all of them.
+
+def read_env_file(path):
+    """KEY=VALUE lines (# comments, one pair of surrounding quotes stripped); {} if missing."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    out = {}
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if not key.isidentifier():
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        out[key] = value
+    return out
+
+
+_file_settings = None  # ENV_FILE, parsed once per process
+
+
+def setting(name, default):
+    """A setting from the environment, else from ENV_FILE, else the default."""
+    global _file_settings
+    if os.environ.get(name):
+        return os.environ[name]
+    if _file_settings is None:
+        _file_settings = read_env_file(ENV_FILE)
+    return _file_settings.get(name) or default
+
+
+MAX_CHIPS = int(setting("AGENT_SESSIONS_MAX_CHIPS", "12"))
+TITLE_LEN = int(setting("AGENT_SESSIONS_TITLE_LEN", "0"))  # 0: icons only
 ICON = "\U000f06a9"   # nf-md-robot
 PIN = "\U000f0403"    # nf-md-pin
 THEME = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agent-sessions.rasi")
@@ -169,6 +215,43 @@ def notify(msg):
 
 def i3(*args):
     return run(["i3-msg", *args]).stdout
+
+
+def i3_pid_from_socket(path):
+    """i3's pid from its IPC socket name (.../ipc-socket.<pid>), or None."""
+    name = os.path.basename(path or "")
+    num = name[len("ipc-socket."):]
+    return int(num) if name.startswith("ipc-socket.") and num.isdigit() else None
+
+
+def desktop_id():
+    """'<boot id>:<i3 pid>:<i3 start time>': one i3 process lifetime, or None without i3.
+
+    A reboot, an X crash, a re-login or quitting i3 changes it; an in-place
+    i3 restart keeps the pid and so keeps the id.
+    """
+    path = os.environ.get("I3SOCK")
+    if not path:
+        try:
+            path = run(["i3", "--get-socketpath"]).stdout.strip()
+        except OSError:
+            path = ""
+    if not path:
+        try:
+            path = max(glob.glob(os.path.join(RUNTIME, "i3", "ipc-socket.*")), key=os.path.getmtime)
+        except (OSError, ValueError):
+            path = ""
+    pid = i3_pid_from_socket(path)
+    if pid is None:
+        return None
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+            boot = f.read().strip()
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            start = f.read().rsplit(")", 1)[1].split()[19]  # field 22: start time
+    except (OSError, IndexError):
+        return None
+    return f"{boot}:{pid}:{start}" if boot else None
 
 
 def leaves(node):
