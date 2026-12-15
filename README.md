@@ -104,6 +104,7 @@ the window title, which Claude Code sets to the session title.
       "title": "Fix flaky login test",  // /rename name, else Claude's AI title, else project
       "project": "webapp",
       "cwd": "/home/me/src/webapp",
+      "launch_cwd": "/home/me/src",   // folder the claude process started in (resume runs here); null if unknown
       "icon": {"name": "diamond", "glyph": "󰇈"},
       "mark": "TODO: review the PR",  // or null
       "activity": "Bash: make test",  // current tool call while working

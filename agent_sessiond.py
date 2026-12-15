@@ -326,8 +326,8 @@ class Notifier:
 # ----------------------------------------------------------------- daemon side
 
 class Session:
-    PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "transcript",
-               "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
+    PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "launch_cwd",
+               "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
                "started_ms", "user_name", "status_seen_ms")
 
@@ -343,6 +343,7 @@ class Session:
         self.activity = ""
         self.message = ""
         self.cwd = None
+        self.launch_cwd = None      # folder the claude process started in (resume runs there)
         self.transcript = None
         self.transcript_pos = 0
         self.ai_title = None
@@ -439,6 +440,7 @@ class Session:
             "title": self.title,
             "project": self.project,
             "cwd": self.cwd,
+            "launch_cwd": self.launch_cwd,
             "mark": mark,
             "icon": {"name": icon, "glyph": chr(ICONS[icon])} if icon in ICONS else None,
             "started_ms": self.started_ms,
@@ -540,6 +542,8 @@ class Daemon:
         for attr in ("cwd", "pid", "pid_start", "terminal_pid"):
             if ev.get(attr):
                 setattr(s, attr, ev[attr])
+        if ev.get("cwd") and not s.launch_cwd:
+            s.launch_cwd = ev["cwd"]  # the first hook's cwd, before any `cd`; the record wins later
         if ev.get("env"):
             s.env = ev["env"]
         if ev.get("transcript_path") and ev["transcript_path"] != s.transcript and not ev.get("agent_id"):
@@ -679,6 +683,8 @@ class Daemon:
                 s.terminal_pid = terminal_pid(pid)
                 s.env = proc_env(pid)
             s.cwd = s.cwd or rec.get("cwd")
+            if rec.get("cwd"):
+                s.launch_cwd = rec["cwd"]  # where the process started: what `--resume` needs
             s.started_ms = rec.get("startedAt") or s.started_ms
             if not s.transcript:
                 found = glob.glob(os.path.join(CLAUDE_DIR, "projects", "*", f"{sid}.jsonl"))
