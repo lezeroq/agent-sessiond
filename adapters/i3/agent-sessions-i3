@@ -199,6 +199,10 @@ def cmd_blocks():
         if hidden > 0:
             out.append({**base, "instance": "more", "separator": False, "separator_block_width": 14,
                         "full_text": f'<span foreground="{C["idle"]}">·{hidden}</span>'})
+    restore = restore_chip(doc) if doc is not None else None
+    if restore:
+        out[-1].update(separator=False, separator_block_width=14)
+        out.append(restore)
     out[-1].pop("separator", None)
     out[-1].pop("separator_block_width", None)
     print(json.dumps(out, ensure_ascii=False))
@@ -427,6 +431,74 @@ def prune(keep, protected):
         with contextlib.suppress(OSError):
             if time.time() - os.path.getmtime(tmp) > 60:  # left by a crash, not being written now
                 os.unlink(tmp)
+
+
+def int_setting(name, default):
+    try:
+        return int(setting(name, str(default)))
+    except ValueError:
+        return default
+
+
+def running_ids(doc):
+    return {s["id"] for s in (doc or {}).get("sessions") or [] if s.get("id")}
+
+
+def pre_restart(backups, desktop):
+    """Backups taken in an earlier desktop session (before a reboot, X crash, re-login)."""
+    return [(path, b) for path, b in backups if b.get("desktop") != desktop]
+
+
+def missing(backup, running):
+    """The backup's sessions that are not running now, in backup order."""
+    return [e for e in backup["sessions"] if e["id"] not in running]
+
+
+def is_dismissed(desktop):
+    try:
+        with open(os.path.join(STATE_DIR, "dismissed"), encoding="utf-8") as f:
+            return f.read().strip() == desktop
+    except OSError:
+        return False
+
+
+def dismiss(desktop):
+    """Hide the ↻ chip until the next restart (the file holds the desktop id it applies to)."""
+    os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    path = os.path.join(STATE_DIR, "dismissed")
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(desktop + "\n")
+    os.replace(tmp, path)
+
+
+def chip_count(backups, running, desktop):
+    """N for the ↻ chip: sessions of the newest pre-restart backup that are not running."""
+    if is_dismissed(desktop):
+        return 0
+    old = pre_restart(backups, desktop)
+    return len(missing(old[0][1], running)) if old else 0
+
+
+def rotate(desktop, running):
+    """Prune to AGENT_SESSIONS_BACKUPS; pre-restart backups stay while the chip shows."""
+    backups = list_backups()
+    protected = ({path for path, _ in pre_restart(backups, desktop)}
+                 if chip_count(backups, running, desktop) > 0 else set())
+    prune(int_setting("AGENT_SESSIONS_BACKUPS", 10), protected)
+
+
+def restore_chip(doc):
+    """The ↻ N bar block, or None. Never raises: the bar must always get valid JSON."""
+    try:
+        desktop = desktop_id()
+        n = chip_count(list_backups(), running_ids(doc), desktop) if desktop else 0
+    except Exception:  # noqa: BLE001 -- a broken backup must not break the bar
+        return None
+    if not n:
+        return None
+    return {"name": "agent_sessions", "instance": "restore", "markup": "pango",
+            "full_text": f'<span foreground="{C["mark"]}">↻ {n}</span>'}
 
 
 # ------------------------------------------------------------------ picker
