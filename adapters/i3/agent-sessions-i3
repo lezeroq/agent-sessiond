@@ -779,7 +779,10 @@ def placement_commands(con_id, session, existing_ws, active_outputs):
     ws, output = session.get("workspace"), session.get("output")
     if ws is None:
         return []
-    cmds = [f"[con_id={con_id}] move container to workspace {i3_quote(ws)}"]
+    # --no-auto-back-and-forth: with workspace_auto_back_and_forth, moving a window to the
+    # focused workspace would send it to the previous one instead. i3's documented place
+    # for the flag is right after `move`.
+    cmds = [f"[con_id={con_id}] move --no-auto-back-and-forth container to workspace {i3_quote(ws)}"]
     # A workspace created by the move lands on the focused monitor; send it back.
     if ws not in existing_ws and output in active_outputs:
         cmds.append(f"[con_id={con_id}] move workspace to output {i3_quote(output)}")

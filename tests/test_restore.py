@@ -44,11 +44,11 @@ class RestoreCommandTest(Sandbox):
 class PlacementTest(Sandbox):
     def test_move_to_existing_workspace(self):
         self.assertEqual(self.adapter().placement_commands(7, {"workspace": "5", "output": "DP-1"}, {"5"}, {"DP-1"}),
-                         ['[con_id=7] move container to workspace "5"'])
+                         ['[con_id=7] move --no-auto-back-and-forth container to workspace "5"'])
 
     def test_new_workspace_goes_to_recorded_output(self):
         self.assertEqual(self.adapter().placement_commands(7, {"workspace": "5", "output": "DP-1"}, set(), {"DP-1"}),
-                         ['[con_id=7] move container to workspace "5"', '[con_id=7] move workspace to output "DP-1"'])
+                         ['[con_id=7] move --no-auto-back-and-forth container to workspace "5"', '[con_id=7] move workspace to output "DP-1"'])
 
     def test_disconnected_output_is_ignored(self):
         self.assertEqual(len(self.adapter().placement_commands(7, {"workspace": "5", "output": "DP-1"}, set(), {"eDP-1"})), 1)
@@ -58,7 +58,7 @@ class PlacementTest(Sandbox):
 
     def test_quotes_in_workspace_names(self):
         self.assertEqual(self.adapter().placement_commands(7, {"workspace": '3: "web"', "output": None}, {'3: "web"'}, set()),
-                         ['[con_id=7] move container to workspace "3: \\"web\\""'])
+                         ['[con_id=7] move --no-auto-back-and-forth container to workspace "3: \\"web\\""'])
 
 
 class FakeSubscriber:
@@ -114,7 +114,7 @@ class LaunchTest(Sandbox):
         self.assertEqual(self.a.launch_and_place([self.session, other]), ([self.SID, other["id"]], []))
         self.assertEqual([cwd for _, cwd in self.spawned], [self.folder, self.folder])
         self.assertTrue(os.path.isdir(self.folder))
-        self.assertEqual(self.commands, ['[con_id=42] move container to workspace "5"',
+        self.assertEqual(self.commands, ['[con_id=42] move --no-auto-back-and-forth container to workspace "5"',
                                          '[con_id=42] move workspace to output "DP-1"'])
 
     def test_window_that_never_shows_is_reported(self):
@@ -127,7 +127,7 @@ class LaunchTest(Sandbox):
         self.tree = {"nodes": [{"id": 77, "window": 5, "nodes": [],
                                 "window_properties": {"instance": f"agent-{self.SID[:8]}"}}]}
         self.assertEqual(self.a.launch_and_place([self.session]), ([self.SID], []))
-        self.assertEqual(self.commands[0], '[con_id=77] move container to workspace "5"')
+        self.assertEqual(self.commands[0], '[con_id=77] move --no-auto-back-and-forth container to workspace "5"')
 
     def test_folder_that_cannot_be_created_is_skipped(self):
         blocker = os.path.join(self.root, "file")
