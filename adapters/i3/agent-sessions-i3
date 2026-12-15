@@ -7,7 +7,9 @@
                                session (ID: preselect it; X,Y: bar click to pop up above)
   agent-sessions-i3 next       focus the session that most needs you
   agent-sessions-i3 focus ID   focus one session by id
-  agent-sessions-i3 watch      follow i3 focus and tell the daemon what you look at
+  agent-sessions-i3 watch      follow i3 focus and tell the daemon what you look at;
+                               take automatic backups of the open sessions
+  agent-sessions-i3 save       back up the open sessions and their workspaces now
 
 Reads $XDG_RUNTIME_DIR/agent-sessiond/sessions.json. The only thing it sends to
 the daemon is a Focus event (from `watch`), which drives the "unseen" state.
@@ -22,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 
@@ -313,6 +316,13 @@ def focus(session):
 # brought back after a reboot or an X crash. One JSON file each in BACKUP_DIR.
 
 TMP_PREFIX = ".tmp-"
+SAMPLE_S = 10          # the watcher looks at sessions and workspaces this often
+STABLE_MS = 30_000     # a state must hold this long before it is backed up
+MIN_GAP_MS = 60_000    # at least this long between automatic backups
+
+
+def clock_ms():
+    return int(time.time() * 1000)
 
 
 def x11_window(session):
@@ -367,7 +377,7 @@ def snapshot(doc, tree):
 
 def state_key(entries):
     """What counts as a change: titles, icons and order do not."""
-    return frozenset((e["id"], e["cwd"], e["workspace"]) for e in entries)
+    return frozenset((e["id"], e.get("cwd"), e.get("workspace")) for e in entries)
 
 
 def write_backup(entries, kind, desktop, now_ms):
@@ -501,6 +511,65 @@ def restore_chip(doc):
             "full_text": f'<span foreground="{C["mark"]}">↻ {n}</span>'}
 
 
+def system_stopping():
+    try:
+        return run(["systemctl", "is-system-running"]).stdout.strip() == "stopping"
+    except OSError:
+        return False
+
+
+class AutoBackup:
+    """Automatic backups: a little after the sessions/workspaces change and settle."""
+
+    def __init__(self):
+        autos = [b for _, b in list_backups() if b.get("kind") == "auto"]
+        self.last_auto_ms = autos[0]["saved_ms"] if autos else 0
+        self.key, self.since_ms = None, 0  # current state and when it was first seen
+
+    def sample(self, doc, tree, desktop, now_ms, stopping=system_stopping):
+        """Look at the state once; write a backup if it is due. Returns its path or None."""
+        entries = snapshot(doc, tree)
+        key = state_key(entries)
+        if key != self.key or now_ms < self.since_ms:  # (or the clock went back)
+            self.key, self.since_ms = key, now_ms
+        if not entries:  # nothing worth restoring; keep the last good backup
+            return None
+        backups = list_backups()
+        if backups and state_key(backups[0][1]["sessions"]) == key:
+            return None
+        if now_ms - self.since_ms < STABLE_MS:  # mid-change, e.g. a shutdown killing sessions
+            return None
+        if 0 <= now_ms - self.last_auto_ms < MIN_GAP_MS:
+            return None
+        if stopping():
+            return None
+        path = write_backup(entries, "auto", desktop, now_ms)
+        self.last_auto_ms = now_ms
+        rotate(desktop, running_ids(doc))
+        return path
+
+
+def current_state():
+    """(sessions.json, i3 tree, desktop id); each None if it cannot be read."""
+    try:
+        tree = json.loads(i3("-t", "get_tree"))
+    except (OSError, ValueError):
+        tree = None
+    return load(), tree if isinstance(tree, dict) else None, desktop_id()
+
+
+def cmd_save():
+    doc, tree, desktop = current_state()
+    entries = snapshot(doc, tree) if doc is not None and tree is not None and desktop else []
+    if not entries:
+        notify("no sessions to save")
+        return 1
+    write_backup(entries, "manual", desktop, clock_ms())
+    rotate(desktop, running_ids(doc))
+    notify(f"saved {len(entries)} sessions")
+    return 0
+
+
 # ------------------------------------------------------------------ picker
 
 def subagents_summary(subs):
@@ -617,8 +686,26 @@ def tell_daemon(sid):
         pass
 
 
+def backup_loop():
+    """Every SAMPLE_S seconds: let AutoBackup look at the state. Never dies."""
+    auto = None
+    while True:
+        try:
+            auto = auto or AutoBackup()
+            doc, tree, desktop = current_state()
+            if doc is not None and tree is not None and desktop:
+                auto.sample(doc, tree, desktop, clock_ms())
+        except Exception as e:  # noqa: BLE001 -- one bad round must not stop the backups
+            print(f"agent-sessions-i3: backup: {e!r}", file=sys.stderr, flush=True)
+        time.sleep(SAMPLE_S)
+
+
 def cmd_watch():
-    """Follow i3 window focus; report which session (if any) is being looked at."""
+    """Follow i3 window focus; report which session (if any) is being looked at.
+
+    A background thread takes the automatic backups.
+    """
+    threading.Thread(target=backup_loop, name="backups", daemon=True).start()
     last = object()
 
     def report(leaf):
@@ -664,6 +751,8 @@ def main(argv):
         return cmd_pick(args[0] if args else None, at)
     if cmd == "next":
         return cmd_next()
+    if cmd == "save":
+        return cmd_save()
     if cmd == "focus" and len(argv) > 2:
         return cmd_focus(argv[2])
     if cmd == "watch":
