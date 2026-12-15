@@ -88,8 +88,16 @@ def setting(name, default):
     return _file_settings.get(name) or default
 
 
-MAX_CHIPS = int(setting("AGENT_SESSIONS_MAX_CHIPS", "12"))
-TITLE_LEN = int(setting("AGENT_SESSIONS_TITLE_LEN", "0"))  # 0: icons only
+def int_setting(name, default):
+    """A number setting; a value that is not a number falls back to the default."""
+    try:
+        return int(setting(name, str(default)))
+    except ValueError:
+        return default
+
+
+MAX_CHIPS = int_setting("AGENT_SESSIONS_MAX_CHIPS", 12)
+TITLE_LEN = int_setting("AGENT_SESSIONS_TITLE_LEN", 0)  # 0: icons only
 ICON = "\U000f06a9"   # nf-md-robot
 PIN = "\U000f0403"    # nf-md-pin
 SAVE = "\U000f0193"   # nf-md-content-save
@@ -457,13 +465,6 @@ def prune(keep, protected, latest=None):
         with contextlib.suppress(OSError):
             if time.time() - os.path.getmtime(tmp) > 60:  # left by a crash, not being written now
                 os.unlink(tmp)
-
-
-def int_setting(name, default):
-    try:
-        return int(setting(name, str(default)))
-    except ValueError:
-        return default
 
 
 def running_ids(doc):

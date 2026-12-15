@@ -1,8 +1,10 @@
+import json
 import os
 import subprocess
+import sys
 import unittest
 
-from support import Sandbox
+from support import REPO, Sandbox
 
 
 class SettingsTest(Sandbox):
@@ -22,6 +24,17 @@ class SettingsTest(Sandbox):
             f.write("AGENT_SESSIONS_BACKUPS=7\n")
         os.environ["AGENT_SESSIONS_BACKUPS"] = "3"
         self.assertEqual(self.adapter().setting("AGENT_SESSIONS_BACKUPS", "10"), "3")
+
+    def test_bad_number_in_env_file_falls_back(self):
+        os.makedirs(self.config_dir)
+        with open(os.path.join(self.config_dir, "agent-sessiond.env"), "w") as f:
+            f.write("AGENT_SESSIONS_MAX_CHIPS=twelve\nAGENT_SESSIONS_TITLE_LEN=wide\n")
+        a = self.adapter()
+        self.assertEqual((a.MAX_CHIPS, a.TITLE_LEN), (12, 0))
+        out = subprocess.run([sys.executable, "-I", os.path.join(REPO, "adapters/i3/agent-sessions-i3"), "blocks"],
+                             capture_output=True, text=True, env=os.environ, check=False)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIsInstance(json.loads(out.stdout), list)
 
     def test_i3_pid_from_socket(self):
         a = self.adapter()
