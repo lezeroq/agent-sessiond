@@ -13,6 +13,7 @@ Reads $XDG_RUNTIME_DIR/agent-sessiond/sessions.json. The only thing it sends to
 the daemon is a Focus event (from `watch`), which drives the "unseen" state.
 """
 
+import contextlib
 import glob
 import json
 import os
@@ -20,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from collections import Counter
 
@@ -300,6 +302,131 @@ def focus(session):
             pass
     notify(f"no window found for “{session.get('title')}”")
     return False
+
+
+# ------------------------------------------------------------------ backups
+# A backup: which sessions were open and on which workspace, so they can be
+# brought back after a reboot or an X crash. One JSON file each in BACKUP_DIR.
+
+TMP_PREFIX = ".tmp-"
+
+
+def x11_window(session):
+    return (session.get("window") or {}).get("x11_window_id")
+
+
+def backup_entry(session, workspace, output):
+    return {"id": session["id"],
+            "cwd": session.get("launch_cwd") or session.get("cwd"),  # where `--resume` works
+            "title": session.get("title") or "", "project": session.get("project") or "",
+            "icon": (session.get("icon") or {}).get("name"),
+            "workspace": workspace, "output": output}
+
+
+def snapshot(doc, tree):
+    """Every session with its window's workspace and output, in i3 tree order.
+
+    Windows are matched like focus does: X11 window id first, then the title
+    fallback for terminals without WINDOWID. Each session is matched once;
+    sessions without a window follow with workspace/output None.
+    """
+    windows = []  # (leaf, workspace, output) in tree order
+    for out in tree.get("nodes", []):
+        if out.get("name") == "__i3":  # holds the scratchpad
+            continue
+        for content in out.get("nodes", []):
+            if content.get("name") != "content":  # skip the dock areas (i3bar)
+                continue
+            for ws in content.get("nodes", []):
+                if ws.get("type") == "workspace":
+                    windows += [(leaf, ws.get("name"), out.get("name")) for leaf in leaves(ws)]
+    sessions = [s for s in doc.get("sessions") or [] if s.get("id")]
+    by_window = {leaf.get("window"): i for i, (leaf, _, _) in enumerate(windows)}
+    placed = {}  # session id -> index into windows
+    for s in sessions:
+        if x11_window(s) and x11_window(s) in by_window:
+            placed[s["id"]] = by_window[x11_window(s)]
+    taken = set(placed.values())
+    remaining = [s for s in sessions if s["id"] not in placed]
+    for i, (leaf, _, _) in enumerate(windows):
+        if i in taken:
+            continue
+        s = session_for_window(leaf, remaining)
+        if s:
+            placed[s["id"]] = i
+            remaining.remove(s)
+    order = {s["id"]: n for n, s in enumerate(sessions)}
+    found = sorted((s for s in sessions if s["id"] in placed), key=lambda s: (placed[s["id"]], order[s["id"]]))
+    return ([backup_entry(s, windows[placed[s["id"]]][1], windows[placed[s["id"]]][2]) for s in found]
+            + [backup_entry(s, None, None) for s in sessions if s["id"] not in placed])
+
+
+def state_key(entries):
+    """What counts as a change: titles, icons and order do not."""
+    return frozenset((e["id"], e["cwd"], e["workspace"]) for e in entries)
+
+
+def write_backup(entries, kind, desktop, now_ms):
+    """Write one backup atomically (temp file, fsync, rename); return its path."""
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now_ms / 1000))
+    path = os.path.join(BACKUP_DIR, stamp + ("-manual" if kind == "manual" else "") + ".json")
+    doc = {"version": 1, "saved_ms": now_ms, "desktop": desktop, "kind": kind, "sessions": entries}
+    fd, tmp = tempfile.mkstemp(prefix=TMP_PREFIX, dir=BACKUP_DIR)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=1)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    with contextlib.suppress(OSError):  # make the rename itself survive a crash
+        dfd = os.open(BACKUP_DIR, os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    return path
+
+
+def valid_backup(doc):
+    return (isinstance(doc, dict)
+            and isinstance(doc.get("saved_ms"), int) and not isinstance(doc["saved_ms"], bool)
+            and isinstance(doc.get("sessions"), list)
+            and all(isinstance(e, dict) and isinstance(e.get("id"), str) for e in doc["sessions"]))
+
+
+def list_backups():
+    """[(path, backup)], newest first; files that do not parse or look wrong are skipped."""
+    out = []
+    for path in glob.glob(os.path.join(BACKUP_DIR, "*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if valid_backup(doc):
+            out.append((path, doc))
+    out.sort(key=lambda pd: (pd[1]["saved_ms"], pd[0]), reverse=True)
+    return out
+
+
+def prune(keep, protected):
+    """Keep the newest `keep` backups (by name) plus `protected`; drop stale temp files."""
+    names = sorted(glob.glob(os.path.join(BACKUP_DIR, "*.json")))
+    keep_set = set(names[-max(1, keep):])
+    for path in names:
+        if path not in keep_set and path not in protected:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    for tmp in glob.glob(os.path.join(BACKUP_DIR, TMP_PREFIX + "*")):
+        with contextlib.suppress(OSError):
+            if time.time() - os.path.getmtime(tmp) > 60:  # left by a crash, not being written now
+                os.unlink(tmp)
 
 
 # ------------------------------------------------------------------ picker
