@@ -507,10 +507,12 @@ def chip_count(backups, running, desktop):
 
 
 def rotate(desktop, running, latest=None):
-    """Prune to AGENT_SESSIONS_BACKUPS; pre-restart backups stay while the chip shows.
+    """Prune to AGENT_SESSIONS_BACKUPS; while the chip shows, the backups from the last
+    desktop session before this one stay too (older restarts rotate as usual).
     `latest` (the backup just written) is never deleted."""
     backups = list_backups()
-    protected = ({path for path, _ in pre_restart(backups, desktop)}
+    old = pre_restart(backups, desktop)
+    protected = ({path for path, b in old if b.get("desktop") == old[0][1].get("desktop")}
                  if chip_count(backups, running, desktop) > 0 else set())
     prune(int_setting("AGENT_SESSIONS_BACKUPS", 10), protected, latest)
 

@@ -44,6 +44,15 @@ class RestoreStatusTest(Sandbox):
         a.rotate(self.d, set())
         self.assertEqual({d["desktop"] for _, d in a.list_backups()}, {self.d})
 
+    def test_rotation_protects_only_the_last_restart(self):
+        a = self.a
+        for n, desktop in enumerate(["A", "B", self.d]):
+            for i in range(10):
+                a.write_backup([entry("s1")], "auto", desktop, (n + 1) * 10_000_000 + i * 60_000)
+        a.rotate(self.d, set())
+        self.assertEqual({d["desktop"] for _, d in a.list_backups()}, {"B", self.d})
+        self.assertEqual(len(a.list_backups()), 20)
+
     def test_blocks_shows_restore_chip(self):
         write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": []})
         self.a.write_backup([entry("s1"), entry("s2")], "auto", "old", 1_000_000)
