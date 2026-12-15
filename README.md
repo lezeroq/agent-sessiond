@@ -58,6 +58,18 @@ Then wire your bar. For i3 with an i3status JSON wrapper, see
 `examples/i3/`: a holder block for i3status, the wrapper functions (chips and
 click handling), and keybindings.
 
+### Upgrading
+
+After updating the checkout, restart the daemon first, then the i3 watcher:
+
+```sh
+systemctl --user restart agent-sessiond.service    # sessions.json gains new fields (e.g. launch_cwd)
+systemctl --user restart agent-sessions-i3.service # the watcher, which also takes the backups
+```
+
+The bar and the keybindings run the adapter fresh each time and need no
+restart. (`./install.sh` restarts both, in this order.)
+
 ## Inside a Claude session
 
 Run these with `!` at the Claude prompt, so they know which session they belong to:
@@ -125,6 +137,10 @@ already running, in the folder the session started in, running
 `claude --resume <id>`, and moves each window to its old workspace (and that
 workspace back to its old monitor) without switching your view. **Dismiss**
 hides the chip until the next restart.
+
+Restore needs agent-sessiond running: without its session list it cannot
+tell which sessions are already open, so it says so and stops rather than
+start a second claude on a live conversation.
 
 Restore runs plain `claude --resume <id>`: flags the session was started with
 (`--model`, `--permission-mode`, …) are not repeated. The terminal command is
