@@ -953,14 +953,28 @@ def cmd_restore(at=None):
         return restore_locked(at)
 
 
+def running_or_none():
+    """Ids of the running sessions, or None (and a notice) when sessions.json cannot be
+    read. Unknown is not "nothing running": restoring then could start a second claude
+    on a session that is already open."""
+    doc = load()
+    if doc is None:
+        notify("agent-sessiond is not running")
+        return None
+    return running_ids(doc)
+
+
 def restore_locked(at):
+    running = running_or_none()
+    if running is None:
+        return 1
     backups = list_backups()
     if not backups:
         notify("no backups yet")
         return 1
     desktop = desktop_id() or ""
     old = {path for path, _ in pre_restart(backups, desktop)}
-    can_dismiss = chip_count(backups, running_ids(load()), desktop) > 0
+    can_dismiss = chip_count(backups, running, desktop) > 0
     rows = [backup_row(b, desktop, True) for _, b in backups]
     plain = [backup_row(b, desktop, False) for _, b in backups]
     if can_dismiss:
@@ -974,8 +988,11 @@ def restore_locked(at):
     if idx < 0:
         return 1
     path, backup = backups[idx]
+    running = running_or_none()  # again: the list may have been open for a while
+    if running is None:
+        return 1
     now = clock_ms()
-    todo = missing(backup, running_ids(load()) | recently_launched(now))
+    todo = missing(backup, running | recently_launched(now))
     if not todo:
         notify("all sessions in that backup are already running")
         return 0

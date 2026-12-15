@@ -190,6 +190,21 @@ class RestoreFlowTest(Sandbox):
         self.assertEqual(self.a.cmd_restore(), 1)
         self.assertEqual(self.notes, ["no backups yet"])
 
+    def test_refuses_without_the_daemon(self):
+        os.unlink(os.path.join(self.out_dir, "sessions.json"))
+        self.pick = "1"
+        self.assertEqual(self.a.cmd_restore(), 1)
+        self.assertEqual((self.launched, self.rofi), ([], None))
+        self.assertEqual(self.notes, ["agent-sessiond is not running"])
+
+    def test_refuses_when_the_daemon_stops_while_the_list_is_open(self):
+        def pick_after_daemon_stops(cmd, **kw):
+            os.unlink(os.path.join(self.out_dir, "sessions.json"))
+            return subprocess.CompletedProcess(cmd, 0, stdout="1", stderr="")
+        self.a.run = pick_after_daemon_stops
+        self.assertEqual(self.a.cmd_restore(), 1)
+        self.assertEqual((self.launched, self.notes), ([], ["agent-sessiond is not running"]))
+
     def test_chip_clicks_open_restore(self):
         calls = []
         self.a.cmd_restore = lambda at=None: calls.append(at) or 0
