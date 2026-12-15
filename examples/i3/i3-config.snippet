@@ -3,6 +3,8 @@
 # $mod+c: session list, $mod+z: jump to the session that needs you most
 bindsym $mod+c exec --no-startup-id ~/workspace/agent-sessiond/adapters/i3/agent-sessions-i3 pick
 bindsym $mod+z exec --no-startup-id ~/workspace/agent-sessiond/adapters/i3/agent-sessions-i3 next
+# $mod+Shift+z: restore sessions from a backup ($mod+Shift+c is i3's default reload)
+bindsym $mod+Shift+z exec --no-startup-id ~/workspace/agent-sessiond/adapters/i3/agent-sessions-i3 restore
 
 # Focus watcher (drives the "unseen" state); needs DISPLAY, so start it with i3.
 exec --no-startup-id sh -c 'systemctl --user import-environment DISPLAY XAUTHORITY; systemctl --user restart agent-sessions-i3.service'

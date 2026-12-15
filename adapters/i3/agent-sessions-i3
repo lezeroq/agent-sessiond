@@ -16,6 +16,8 @@
 
 Reads $XDG_RUNTIME_DIR/agent-sessiond/sessions.json. The only thing it sends to
 the daemon is a Focus event (from `watch`), which drives the "unseen" state.
+Backups live in $XDG_STATE_HOME/agent-sessiond/backups/. AGENT_SESSIONS_*
+settings come from the environment, else from ~/.config/agent-sessiond.env.
 """
 
 import contextlib
@@ -90,6 +92,7 @@ MAX_CHIPS = int(setting("AGENT_SESSIONS_MAX_CHIPS", "12"))
 TITLE_LEN = int(setting("AGENT_SESSIONS_TITLE_LEN", "0"))  # 0: icons only
 ICON = "\U000f06a9"   # nf-md-robot
 PIN = "\U000f0403"    # nf-md-pin
+SAVE = "\U000f0193"   # nf-md-content-save
 THEME = os.path.join(os.path.dirname(os.path.realpath(__file__)), "agent-sessions.rasi")
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 C = {  # Dracula-ish, readable on i3bar's black
@@ -657,18 +660,48 @@ def choose(rows, plain, selected, prompt, at):
     return idx if 0 <= idx < len(rows) else -1
 
 
+def action_row(glyph, colour, label, detail, hint, markup):
+    """A picker entry that runs a command, in the same two-line style as a session."""
+    if not markup:
+        return f"{glyph} {label}  ·  {detail}"
+    return (f'<span foreground="{colour}">{glyph}</span>  {esc(label)}'
+            f'   <span foreground="{C["dim"]}">{esc(detail)}</span>'
+            f'\n      <span foreground="{C["dim"]}" font="JetBrainsMono Nerd Font 13">{esc(hint)}</span>')
+
+
+def actions(doc):
+    """'Save sessions now' and 'Restore sessions…' (listed after the sessions)."""
+    backups = list_backups()
+    desktop = desktop_id()
+    n_old = chip_count(backups, running_ids(doc), desktop) if backups and desktop else 0
+    if not backups:
+        saved = restore = "no backups yet"
+    else:
+        saved = f"last backup {age(backups[0][1]['saved_ms'])} ago"
+        restore = (f"{n_old} from before restart" if n_old
+                   else f"{len(backups)} backup" + ("" if len(backups) == 1 else "s"))
+    return [(SAVE, C["cmd"], "Save sessions now", saved,
+             "back up the open sessions and their workspaces"),
+            ("↻", C["mark"], "Restore sessions…", restore,
+             "pick a backup; bring back its sessions that are not running")]
+
+
 def cmd_pick(preselect=None, at=None):
     if preselect == "restore":  # left click on the ↻ chip
         return cmd_restore(at)
     doc = load() or {"sessions": []}
     sessions = ordered(doc["sessions"])
     sel = next((i for i, s in enumerate(sessions) if s["id"] == preselect), 0)
-    if not sessions:
-        notify("no running agent sessions")
-        return 1
-    idx = choose([row(s, True) for s in sessions], [row(s, False) for s in sessions], sel,
+    # Opens even with no session running: after a restart, Restore is what you want.
+    acts = actions(doc)
+    idx = choose([row(s, True) for s in sessions] + [action_row(*a, True) for a in acts],
+                 [row(s, False) for s in sessions] + [action_row(*a, False) for a in acts], sel,
                  f"{ICON} agents", at)
-    if idx >= 0:
+    if idx == len(sessions):
+        return cmd_save()
+    if idx == len(sessions) + 1:
+        return cmd_restore(at)
+    if 0 <= idx < len(sessions):
         return 0 if focus(sessions[idx]) else 1
     return 1
 

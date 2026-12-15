@@ -80,10 +80,58 @@ as marked too.
 | right-click an icon | focus that session's window |
 | middle-click | jump to whoever needs you most |
 | `$mod+c` / `$mod+z` | list / jump (from `examples/i3/i3-config.snippet`) |
+| click the `↻ N` chip, or `$mod+Shift+z` | restore list (see "Backup and restore") |
+| **Save sessions now** / **Restore sessions…** at the end of the list | back up now / restore list |
 
 Window matching is exact when the terminal exports `WINDOWID` (alacritty,
 kitty, xterm). For terminals that don't (gnome-terminal), the adapter matches
 the window title, which Claude Code sets to the session title.
+
+## Backup and restore
+
+The i3 focus watcher (`agent-sessions-i3 watch`) keeps rolling backups of
+which sessions are open and which workspace each one's window is on, so a
+reboot, a kernel panic or an X crash doesn't cost you the layout of your
+sessions.
+
+**What is saved.** Per session: its id, the folder it was started in
+(`launch_cwd`), title, icon, workspace and monitor. Not the exact layout
+(splits, sizes) and not other windows: a restored session lands on its old
+workspace and you arrange it from there.
+
+**When.** The watcher looks every 10 seconds. It writes a backup when the set
+of sessions, their folders or their workspaces has changed and the change has
+held for 30 seconds, at most once a minute. Title changes don't count, an
+empty list is never saved, nothing is written while the system is shutting
+down, and when nothing changes nothing is written. **Save sessions now** in
+the `$mod+c` list (or `agent-sessions-i3 save`) writes one right away, marked
+"manual".
+
+**Where.** `~/.local/state/agent-sessiond/backups/`, one JSON file each
+(`YYYYmmdd-HHMMSS.json`, `-manual` for manual saves), written atomically.
+The newest 10 are kept (`AGENT_SESSIONS_BACKUPS`), manual and automatic
+alike. One exception: backups from before the last restart are not deleted
+while the `↻` chip shows, so the backups written after you log in can't push
+them out. Once you restore or dismiss, they rotate like the rest.
+
+**Restoring.** After a restart the bar shows `↻ N`: N sessions of the newest
+backup from before the restart are not running. Click it (or pick **Restore
+sessions…** in the `$mod+c` list, or press `$mod+Shift+z`) for the list of
+backups: time, number of sessions, "manual" / "before restart", and their
+titles. The newest backup from before the restart is preselected; if it was
+taken while a shutdown was already closing sessions, its count is low and you
+pick an older one. Enter opens a terminal for every session in it that is not
+already running, in the folder the session started in, running
+`claude --resume <id>`, and moves each window to its old workspace (and that
+workspace back to its old monitor) without switching your view. **Dismiss**
+hides the chip until the next restart.
+
+Restore runs plain `claude --resume <id>`: flags the session was started with
+(`--model`, `--permission-mode`, …) are not repeated. The terminal command is
+`AGENT_SESSIONS_RESTORE_CMD` (default: alacritty). Restore finds the new
+window by its X11 instance `agent-{short}`, so keep that if you change the
+command; with another terminal the sessions still start, just not on their
+old workspaces.
 
 ## Data contract
 
@@ -137,8 +185,12 @@ The daemon's only inputs are newline-delimited JSON events on
 | `AGENT_SESSIOND_FOCUS_CMD` | i3 adapter | command for a notification's Focus action; `{id}` = session id |
 | `AGENT_SESSIOND_NOTIFY_TURN_S` | `60` | announce finished turns at least this long |
 | `AGENT_SESSIOND_NOTIFY` | `1` | `0` disables notifications |
+| `AGENT_SESSIONS_RESTORE_CMD` | `alacritty --class Alacritty,agent-{short} --working-directory {cwd} -e {shell} -ic 'claude --resume {id}; exec {shell}'` | how a restored session is started; `{id}` session id, `{short}` its first 8 characters, `{cwd}` the folder it started in, `{shell}` `$SHELL` |
+| `AGENT_SESSIONS_BACKUPS` | `10` | backups kept |
 
-The i3 adapter reads `AGENT_SESSIONS_MAX_CHIPS` (default 12) and
+The i3 adapter runs from the bar, from keybindings and from a systemd unit, so
+it reads its `AGENT_SESSIONS_*` settings from its environment, else from this
+file: the two above plus `AGENT_SESSIONS_MAX_CHIPS` (default 12) and
 `AGENT_SESSIONS_TITLE_LEN` (default 0, icons only). The popup's look lives in
 `adapters/i3/agent-sessions.rasi`.
 
@@ -149,18 +201,19 @@ The i3 adapter reads `AGENT_SESSIONS_MAX_CHIPS` (default 12) and
 - `~/.claude/sessions/` is Claude Code's internal format. If it changes,
   discovery stops but hook-based tracking keeps working.
 - Title matching for terminals without `WINDOWID` picks the first window when
-  two sessions share a title.
+  two sessions share a title (for focus, and for the workspace a backup records).
 
 ## Layout
 
 ```
 agent_sessiond.py            daemon, hook client and CLI (mark, unmark, icon, list)
-adapters/i3/                 i3 adapter (bar chips, rofi list, focus, focus watcher) + rofi theme
+adapters/i3/                 i3 adapter (bar chips, rofi list, focus, focus watcher, backup/restore) + rofi theme
 systemd/                     user units (templates; install.sh fills in the checkout path)
 config/                      env file template
 examples/i3/                 i3, i3status and wrapper snippets
 install.sh                   install units and commands
 install-claude-hooks.sh      register the Claude Code hook
+tests/                       unit tests, stdlib only: python3 -m unittest discover -s tests -v
 ```
 
 ## License
