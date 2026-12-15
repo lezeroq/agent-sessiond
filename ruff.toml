@@ -1,0 +1,2 @@
+# Adapters are extensionless scripts; lint them too.
+extend-include = ["adapters/*/agent-sessions-*"]

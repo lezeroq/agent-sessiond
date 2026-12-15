@@ -24,16 +24,15 @@ Optional environment (systemd: ~/.config/agent-sessiond.env):
   AGENT_SESSIOND_NOTIFY_TURN_S=60   only announce finished turns at least this long
 """
 
-import glob
 import json
 import os
-import selectors
-import shlex
 import socket
-import subprocess
 import sys
-import threading
 import time
+
+# `hook` runs as a fresh process before and after every tool call, so modules
+# only the daemon needs (glob, selectors, shlex, subprocess, threading) are
+# imported where they are used.
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agent-sessiond-{os.getuid()}"
 OUT_DIR = os.environ.get("AGENT_SESSIOND_DIR") or os.path.join(RUNTIME, "agent-sessiond")
@@ -42,6 +41,7 @@ STATE_DIR = os.environ.get("AGENT_SESSIOND_STATE_DIR") or os.path.join(
 SOCK = os.path.join(OUT_DIR, "events.sock")
 TICK_S = 2.0
 SUBAGENT_STALE_S = 30 * 60
+FORGET_MS = 30 * 86400 * 1000  # marks/icons of sessions not seen for a month
 CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 # Claude Code keeps one record per running process here: pid, sessionId, cwd,
 # name and a coarse status. It lets us list sessions that never fired a hook.
@@ -82,6 +82,9 @@ GLYPH = {"waiting": "❗", "idle": "✳", "working": "⚙"}
 WINDOW_ENV = ("WINDOWID", "ALACRITTY_WINDOW_ID", "KITTY_WINDOW_ID", "KITTY_LISTEN_ON",
               "TMUX", "TMUX_PANE", "TERM_PROGRAM", "WEZTERM_PANE")
 SHELL_MARKER = b"/shell-snapshots/"  # Claude Code wraps every Bash tool command with this
+SHELLS = {"bash", "zsh", "fish", "sh", "dash", "nu", "tmux: server", "screen"}
+# Transcript records we read; the last of each type wins.
+TITLE_MARKERS = (b'"ai-title"', b'"custom-title"', b'"last-prompt"')
 
 
 def now_ms():
@@ -106,32 +109,39 @@ def proc_stat(pid):
     return data[lp + 1:rp], int(rest[1]), int(rest[19])
 
 
+def ancestors(pid, limit):
+    """Yield (pid, comm) from pid upwards, stopping below init or at a vanished process."""
+    for _ in range(limit):
+        st = proc_stat(pid) if pid and pid > 1 else None
+        if st is None:
+            return
+        yield pid, st[0]
+        pid = st[1]
+
+
 def find_agent_ancestor(start_pid):
     """Walk up from the calling process to the claude process; return its pid."""
-    pid = start_pid
-    for _ in range(16):
-        st = proc_stat(pid)
-        if st is None or pid <= 1:
-            return None
-        if st[0] == "claude":
-            return pid
-        pid = st[1]
-    return None
+    return next((pid for pid, comm in ancestors(start_pid, 16) if comm == "claude"), None)
 
 
 def terminal_pid(agent_pid):
     """First ancestor above the agent's shell(s): usually the terminal emulator."""
-    shells = {"bash", "zsh", "fish", "sh", "dash", "nu", "tmux: server", "screen"}
     st = proc_stat(agent_pid)
-    pid = st[1] if st else None
-    for _ in range(8):
-        st = proc_stat(pid) if pid else None
-        if st is None:
-            return None
-        if st[0] not in shells:
-            return pid
-        pid = st[1]
-    return None
+    return next((pid for pid, comm in ancestors(st[1] if st else None, 8) if comm not in SHELLS),
+                None)
+
+
+def window_env(environ):
+    return {k: environ[k] for k in WINDOW_ENV if environ.get(k)}
+
+
+def proc_env(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            raw = f.read().split(b"\0")
+    except OSError:
+        return {}
+    return window_env(dict(kv.decode(errors="replace").split("=", 1) for kv in raw if b"=" in kv))
 
 
 def running_commands(pid):
@@ -184,7 +194,9 @@ def cmd_hook():
     """Read one hook payload from stdin and forward a compact event. Never fails loudly."""
     try:
         payload = json.load(sys.stdin)
-    except Exception:
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(payload, dict):
         return 0
     agent_pid = find_agent_ancestor(os.getppid())
     st = proc_stat(agent_pid) if agent_pid else None
@@ -204,21 +216,28 @@ def cmd_hook():
         "pid": agent_pid,
         "pid_start": st[2] if st else None,
         "terminal_pid": terminal_pid(agent_pid) if agent_pid else None,
-        "env": {k: os.environ[k] for k in WINDOW_ENV if os.environ.get(k)},
+        "env": window_env(os.environ),
         "ts_ms": now_ms(),
     }
     send(event)  # daemon not running: the agent must not care
     return 0
 
 
-def cmd_mark(text):
+def send_from_session(cmd, usage, event):
+    """Send an event tagged with the Claude Code process this command runs inside."""
     pid = find_agent_ancestor(os.getppid())
     if not pid:
-        print("mark: not running inside a Claude Code session (use `! mark ...` in Claude)",
+        print(f"{cmd}: not running inside a Claude Code session (use `! {usage}` in Claude)",
               file=sys.stderr)
-        return 1
-    if not send({"event": "Mark", "pid": pid, "text": text, "ts_ms": now_ms()}):
-        print("mark: agent-sessiond is not running", file=sys.stderr)
+        return False
+    if not send({**event, "pid": pid, "ts_ms": now_ms()}):
+        print(f"{cmd}: agent-sessiond is not running", file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_mark(text):
+    if not send_from_session("mark", "mark ...", {"event": "Mark", "text": text}):
         return 1
     print(f"marked: {text}" if text else "mark cleared")
     return 0
@@ -231,13 +250,7 @@ def cmd_icon(name):
     if name not in ICONS:
         print(f"icon: unknown icon {name!r}; choose one of: {' '.join(ICON_NAMES)}", file=sys.stderr)
         return 1
-    pid = find_agent_ancestor(os.getppid())
-    if not pid:
-        print("icon: not running inside a Claude Code session (use `! icon NAME` in Claude)",
-              file=sys.stderr)
-        return 1
-    if not send({"event": "Icon", "pid": pid, "name": name, "ts_ms": now_ms()}):
-        print("icon: agent-sessiond is not running", file=sys.stderr)
+    if not send_from_session("icon", "icon NAME", {"event": "Icon", "name": name}):
         return 1
     print(f"icon set: {name}")
     return 0
@@ -259,15 +272,22 @@ class Notifier:
     """Desktop notifications via notify-send; one live notification per session."""
 
     def __init__(self):
+        import threading
+
         self.ids = {}  # session id -> notification id
         self.lock = threading.Lock()
 
     def show(self, sid, summary, body, urgency):
+        import threading
+
         if not NOTIFY:
             return
         threading.Thread(target=self._run, args=(sid, summary, body, urgency), daemon=True).start()
 
     def _run(self, sid, summary, body, urgency):
+        import shlex
+        import subprocess
+
         cmd = ["notify-send", "-a", "agent-sessiond", "-u", urgency, "-p"]
         with self.lock:
             old = self.ids.get(sid)
@@ -291,6 +311,8 @@ class Notifier:
             subprocess.run(shlex.split(FOCUS_CMD.replace("{id}", sid)), check=False)
 
     def close(self, sid):
+        import subprocess
+
         with self.lock:
             nid = self.ids.pop(sid, None)
         if nid:
@@ -305,8 +327,9 @@ class Notifier:
 
 class Session:
     PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "transcript",
-               "pid", "pid_start", "terminal_pid", "env", "turn_started_ms", "started_ms",
-               "user_name", "status_seen_ms")
+               "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
+               "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
+               "started_ms", "user_name", "status_seen_ms")
 
     def __init__(self, sid):
         self.id = sid
@@ -343,11 +366,6 @@ class Session:
     def project(self):
         return os.path.basename((self.cwd or "").rstrip("/")) or "~"
 
-    def set_state(self, state):
-        if state != self.state:
-            self.state = state
-            self.state_since_ms = now_ms()
-
     def alive(self):
         if not self.pid:
             return True  # unknown pid: keep until SessionEnd
@@ -355,14 +373,16 @@ class Session:
         return st is not None and st[2] == self.pid_start
 
     def refresh_title(self):
-        """Read new transcript lines and pick up ai-title / custom-title entries."""
+        """Read new transcript lines and pick up title / last-prompt records."""
         # Transcripts reach hundreds of MB: stream them in bounded chunks, only
-        # ever holding one chunk plus a partial line in memory.
+        # ever holding one chunk plus a partial line in memory. The position is
+        # persisted, so a daemon restart does not rescan them.
         if not self.transcript:
-            return False
-        before = (self.ai_title, self.custom_title, self.last_prompt)
+            return
         try:
             with open(self.transcript, "rb") as f:
+                if os.fstat(f.fileno()).st_size < self.transcript_pos:
+                    self.transcript_pos = 0  # truncated or replaced
                 f.seek(self.transcript_pos)
                 carry = b""
                 while True:
@@ -378,25 +398,32 @@ class Session:
                     carry = buf[end + 1:]
                 self.transcript_pos = f.tell() - len(carry)
         except OSError:
-            return False
-        return (self.ai_title, self.custom_title, self.last_prompt) != before
+            pass
 
     def _scan_titles(self, data):
-        if b'-title"' not in data and b'"last-prompt"' not in data:  # cheap prefilter
+        """Parse only the lines holding a marker; data is whole lines."""
+        for marker in TITLE_MARKERS:
+            pos = data.find(marker)
+            while pos >= 0:
+                start = data.rfind(b"\n", 0, pos) + 1
+                end = data.find(b"\n", pos)
+                end = len(data) if end < 0 else end
+                self._apply_record(data[start:end])
+                pos = data.find(marker, end)
+
+    def _apply_record(self, line):
+        try:
+            rec = json.loads(line)
+        except ValueError:
             return
-        for line in data.split(b"\n"):
-            if b'-title"' not in line and b'"last-prompt"' not in line:
-                continue
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if rec.get("type") == "ai-title" and rec.get("aiTitle"):
-                self.ai_title = rec["aiTitle"]
-            elif rec.get("type") == "custom-title" and rec.get("customTitle"):
-                self.custom_title = rec["customTitle"]
-            elif rec.get("type") == "last-prompt" and isinstance(rec.get("lastPrompt"), str):
-                self.last_prompt = " ".join(rec["lastPrompt"].split())[:300]
+        if not isinstance(rec, dict):
+            return
+        if rec.get("type") == "ai-title" and rec.get("aiTitle"):
+            self.ai_title = rec["aiTitle"]
+        elif rec.get("type") == "custom-title" and rec.get("customTitle"):
+            self.custom_title = rec["customTitle"]
+        elif rec.get("type") == "last-prompt" and isinstance(rec.get("lastPrompt"), str):
+            self.last_prompt = " ".join(rec["lastPrompt"].split())[:300]
 
     def to_json(self, mark, focused, icon):
         wid = self.env.get("WINDOWID", "")
@@ -436,12 +463,12 @@ class Session:
 class Daemon:
     def __init__(self):
         self.sessions = {}
-        self.marks = load_json(os.path.join(STATE_DIR, "marks.json"), {})
-        self.icons = load_json(os.path.join(STATE_DIR, "icons.json"), {})  # sid -> {name, ts_ms}
+        self.marks = load_json(state_path("marks.json"), {})  # sid -> {text, ts_ms}
+        self.icons = load_json(state_path("icons.json"), {})  # sid -> {name, ts_ms}
         self.pending_marks = {}  # claude pid -> text, for sessions not seen yet
         self.focused = None
         self.notifier = Notifier()
-        self.dirty = True
+        self.published = None  # last published content; identical output is not rewritten
         self.restore()
 
     # -- persistence
@@ -462,28 +489,29 @@ class Daemon:
         if self.sessions:
             log(f"restored {len(self.sessions)} session(s)")
 
-    def save_marks(self):
-        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        write_atomic(os.path.join(STATE_DIR, "marks.json"),
-                     json.dumps(self.marks, ensure_ascii=False, indent=1) + "\n")
-
-    def save_icons(self):
-        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
-        write_atomic(os.path.join(STATE_DIR, "icons.json"),
-                     json.dumps(self.icons, ensure_ascii=False, indent=1) + "\n")
+    def icon_name(self, sid):
+        return (self.icons.get(sid) or {}).get("name")
 
     def assign_icon(self, sid, name=None):
         """Stable per-session icon, distinct from the other live sessions when possible."""
-        cur = (self.icons.get(sid) or {}).get("name")
-        if name is None and cur in ICONS:
-            return
         if name is None:
-            used = {(self.icons.get(o) or {}).get("name") for o in self.sessions if o != sid}
+            if self.icon_name(sid) in ICONS:
+                return
+            used = {self.icon_name(o) for o in self.sessions if o != sid}
             start = int.from_bytes(sid.encode()[:8].ljust(8, b"\0"), "big") % len(ICON_NAMES)
-            name = next((ICON_NAMES[(start + i) % len(ICON_NAMES)] for i in range(len(ICON_NAMES))
-                         if ICON_NAMES[(start + i) % len(ICON_NAMES)] not in used), ICON_NAMES[start])
+            order = ICON_NAMES[start:] + ICON_NAMES[:start]
+            name = next((n for n in order if n not in used), order[0])
         self.icons[sid] = {"name": name, "ts_ms": now_ms()}
-        self.save_icons()
+        save_json(state_path("icons.json"), self.icons)
+
+    def set_mark(self, sid, text):
+        if text:
+            self.marks[sid] = {"text": text, "ts_ms": now_ms()}
+        else:
+            self.marks.pop(sid, None)
+        save_json(state_path("marks.json"), self.marks)
+
+    # -- sessions
 
     def new_session(self, sid, pid=None):
         s = self.sessions[sid] = Session(sid)
@@ -492,12 +520,17 @@ class Daemon:
             self.set_mark(sid, self.pending_marks.pop(pid))
         return s
 
-    def set_mark(self, sid, text):
-        if text:
-            self.marks[sid] = {"text": text, "ts_ms": now_ms()}
-        else:
-            self.marks.pop(sid, None)
-        self.save_marks()
+    def drop(self, sid):
+        if self.sessions.pop(sid, None) is not None:
+            self.notifier.close(sid)
+
+    def claim_pid(self, pid, keep=None):
+        """One claude process hosts one live session: drop the ones /clear or /resume left."""
+        for other in [o for o in self.sessions.values() if o is not keep and o.pid == pid]:
+            self.drop(other.id)
+
+    def session_by_pid(self, pid):
+        return next((s for s in self.sessions.values() if s.pid == pid), None)
 
     # -- events
 
@@ -522,18 +555,13 @@ class Daemon:
             self.on_mark(ev.get("pid"), ev.get("text") or "")
             return
         if name == "Icon":
-            for s in self.sessions.values():
-                if s.pid == ev.get("pid") and ev.get("name") in ICONS:
-                    self.assign_icon(s.id, ev["name"])
-                    self.dirty = True
+            self.on_icon(ev.get("pid"), ev.get("name"))
             return
         sid = ev.get("session_id")
         if not sid or not name:
             return
         if name == "SessionEnd":
-            if self.sessions.pop(sid, None) is not None:
-                self.notifier.close(sid)
-                self.dirty = True
+            self.drop(sid)
             return
 
         s = self.session_for(ev)
@@ -544,22 +572,16 @@ class Daemon:
             self.on_subagent(s, ev, name, ts)
         else:
             self.on_main(s, ev, name, ts)
-
-        # One claude process hosts one live session: drop stale ones left
-        # behind by /clear or /resume inside the same terminal.
         if s.pid:
-            for other in [o for o in self.sessions.values() if o is not s and o.pid == s.pid]:
-                del self.sessions[other.id]
-                self.notifier.close(other.id)
+            self.claim_pid(s.pid, keep=s)
         s.refresh_title()
-        self.dirty = True
 
     def transition(self, s, state, ts):
         """Change state and run the side effects: notifications and the unseen flag."""
         prev = s.state
         if state == prev:
             return
-        s.set_state(state)
+        s.state, s.state_since_ms = state, now_ms()
         looking = self.focused == s.id
         if state == "working" and prev == "idle":
             s.turn_started_ms, s.unseen = ts, False
@@ -610,26 +632,30 @@ class Daemon:
             self.transition(s, "waiting", ts)
 
     def on_focus(self, sid):
-        self.focused = sid if sid in self.sessions else None
         s = self.sessions.get(sid) if sid else None
-        if s and s.unseen:
-            s.unseen = False
+        self.focused = sid if s else None
         if s:
+            s.unseen = False
             self.notifier.close(sid)
-        self.dirty = True
 
     def on_mark(self, pid, text):
-        for s in self.sessions.values():
-            if s.pid == pid:
-                self.set_mark(s.id, text)
-                self.dirty = True
-                return
-        self.pending_marks[pid] = text  # session not known yet (no hook event so far)
+        s = self.session_by_pid(pid)
+        if s:
+            self.set_mark(s.id, text)
+        else:
+            self.pending_marks[pid] = text  # session not known yet (no hook event so far)
+
+    def on_icon(self, pid, name):
+        s = self.session_by_pid(pid)
+        if s and name in ICONS:
+            self.assign_icon(s.id, name)
 
     # -- discovery
 
     def discover(self):
         """Pick up every running session from Claude Code's own per-process records."""
+        import glob
+
         try:
             names = os.listdir(CLAUDE_SESSIONS)
         except OSError:
@@ -646,35 +672,26 @@ class Daemon:
                 continue  # record left behind by a dead process
             s = self.sessions.get(sid)
             if s is None:
-                for other in [o for o in self.sessions.values() if o.pid == pid]:
-                    del self.sessions[other.id]  # /clear or /resume replaced it
-                    self.notifier.close(other.id)
+                self.claim_pid(pid)  # /clear or /resume replaced it
                 s = self.new_session(sid, pid)
                 s.pid, s.pid_start = pid, st[2]
-                s.started_ms = rec.get("startedAt") or s.started_ms
                 s.state_since_ms = rec.get("statusUpdatedAt") or s.state_since_ms
                 s.terminal_pid = terminal_pid(pid)
                 s.env = proc_env(pid)
-                self.dirty = True
             s.cwd = s.cwd or rec.get("cwd")
-            if rec.get("startedAt") and rec["startedAt"] != s.started_ms:
-                s.started_ms, self.dirty = rec["startedAt"], True
+            s.started_ms = rec.get("startedAt") or s.started_ms
             if not s.transcript:
                 found = glob.glob(os.path.join(CLAUDE_DIR, "projects", "*", f"{sid}.jsonl"))
                 if found:
                     s.transcript, s.transcript_pos = found[0], 0
-            user_name = rec.get("name") if rec.get("nameSource") == "user" else None
-            if user_name != s.user_name:
-                s.user_name, self.dirty = user_name, True
+            s.user_name = rec.get("name") if rec.get("nameSource") == "user" else None
             # Hooks are richer (they know about permission prompts), so the record's
             # coarse status only wins when it is clearly newer than the last hook event.
             upd = rec.get("statusUpdatedAt") or 0
             state = record_state(rec.get("status"))
             if state and upd > s.status_seen_ms and upd > s.last_event_ms + 1500:
                 s.status_seen_ms = upd
-                if s.state != state:
-                    self.transition(s, state, upd)
-                    self.dirty = True
+                self.transition(s, state, upd)
 
     # -- periodic work
 
@@ -683,50 +700,41 @@ class Daemon:
         now = now_ms()
         for s in list(self.sessions.values()):
             if not s.alive():
-                del self.sessions[s.id]
-                self.notifier.close(s.id)
-                self.dirty = True
+                self.drop(s.id)
                 continue
-            if s.refresh_title():
-                self.dirty = True
-            n = running_commands(s.pid) if s.pid else 0
-            if n != s.commands:
-                s.commands, self.dirty = n, True
-            for aid, sub in list(s.subagents.items()):
-                if now - sub["last_ms"] > SUBAGENT_STALE_S * 1000:
-                    del s.subagents[aid]
-                    self.dirty = True
-        live = {s.id for s in self.sessions.values()}
-        stale_marks = [k for k in self.marks if k not in live and
-                       now - self.marks[k]["ts_ms"] > 30 * 86400 * 1000]
-        for k in stale_marks:  # forget marks of sessions not seen for a month
+            s.refresh_title()
+            s.commands = running_commands(s.pid) if s.pid else 0
+            s.subagents = {aid: sub for aid, sub in s.subagents.items()
+                           if now - sub["last_ms"] <= SUBAGENT_STALE_S * 1000}
+        stale_marks = [k for k, v in self.marks.items()
+                       if k not in self.sessions and now - v["ts_ms"] > FORGET_MS]
+        for k in stale_marks:
             del self.marks[k]
         if stale_marks:
-            self.save_marks()
+            save_json(state_path("marks.json"), self.marks)
         for k, v in list(self.icons.items()):
-            if k in live:
+            if k in self.sessions:
                 v["ts_ms"] = now  # in memory only; saved with the next change
-            elif now - v.get("ts_ms", 0) > 30 * 86400 * 1000:
+            elif now - v.get("ts_ms", 0) > FORGET_MS:
                 del self.icons[k]
 
     def publish(self):
-        if not self.dirty:
-            return
-        self.dirty = False
+        """Write sessions.json / sessions.txt when their content changed."""
         items = sorted(self.sessions.values(),
                        key=lambda s: (STATE_ORDER.get(s.state, 9), not s.unseen, -s.state_since_ms))
-        counts = {k: 0 for k in STATE_ORDER}
-        for s in items:
-            counts[s.state] = counts.get(s.state, 0) + 1
         sessions = [s.to_json((self.marks.get(s.id) or {}).get("text"), s.id == self.focused,
-                              (self.icons.get(s.id) or {}).get("name"))
+                              self.icon_name(s.id))
                     for s in items]
+        counts = {k: sum(1 for s in items if s.state == k) for k in STATE_ORDER}
         counts["unseen"] = sum(1 for s in items if s.unseen)
         counts["marked"] = sum(1 for j in sessions if j["mark"])
-        doc = {"version": 1, "updated_ms": now_ms(), "counts": counts, "sessions": sessions}
+        content = json.dumps([counts, sessions], ensure_ascii=False)
+        if content == self.published:
+            return
+        self.published = content
+        save_json(os.path.join(OUT_DIR, "sessions.json"),
+                  {"version": 1, "updated_ms": now_ms(), "counts": counts, "sessions": sessions})
         text = " ".join(f"{GLYPH[k]}{counts[k]}" for k in ("waiting", "working", "idle") if counts[k])
-        write_atomic(os.path.join(OUT_DIR, "sessions.json"),
-                     json.dumps(doc, ensure_ascii=False, indent=1) + "\n")
         write_atomic(os.path.join(OUT_DIR, "sessions.txt"), (text or "no agents") + "\n")
 
 
@@ -743,16 +751,6 @@ def record_state(status):
     return None
 
 
-def proc_env(pid):
-    try:
-        with open(f"/proc/{pid}/environ", "rb") as f:
-            raw = f.read().split(b"\0")
-    except OSError:
-        return {}
-    env = dict(kv.decode(errors="replace").split("=", 1) for kv in raw if b"=" in kv)
-    return {k: env[k] for k in WINDOW_ENV if env.get(k)}
-
-
 def fmt_age(seconds):
     s = int(seconds)
     if s < 60:
@@ -760,6 +758,10 @@ def fmt_age(seconds):
     if s < 3600:
         return f"{s // 60}m"
     return f"{s // 3600}h{(s % 3600) // 60:02d}m"
+
+
+def state_path(name):
+    return os.path.join(STATE_DIR, name)
 
 
 def load_json(path, default):
@@ -777,7 +779,14 @@ def write_atomic(path, content):
     os.replace(tmp, path)
 
 
+def save_json(path, obj):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    write_atomic(path, json.dumps(obj, ensure_ascii=False, indent=1) + "\n")
+
+
 def cmd_daemon():
+    import selectors
+
     os.makedirs(OUT_DIR, mode=0o700, exist_ok=True)
     try:
         os.unlink(SOCK)
@@ -817,7 +826,7 @@ def cmd_daemon():
             for line in buffers.pop(conn, b"").splitlines():
                 try:
                     d.apply(json.loads(line))
-                except Exception as e:  # one bad event must not kill the daemon
+                except Exception as e:  # noqa: BLE001 -- one bad event must not kill the daemon
                     log(f"bad event: {e!r}")
             d.publish()
         if time.monotonic() >= next_tick:
@@ -829,7 +838,10 @@ def cmd_daemon():
 def main(argv):
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "hook":
-        return cmd_hook()
+        try:
+            return cmd_hook()
+        except Exception:  # noqa: BLE001 -- a hook must never break the Claude session
+            return 0
     if cmd == "daemon":
         return cmd_daemon()
     if cmd == "mark":
