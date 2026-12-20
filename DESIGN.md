@@ -141,12 +141,21 @@ A session is `waiting`, `working` or `idle`, plus an `unseen` flag.
 - Hook events map to states in `STATE_FOR_EVENT`. A `Notification` of type
   `permission_prompt` or `elicitation_dialog` also means `waiting`. So does a
   subagent's `PermissionRequest`, as its prompt shows in the main session.
-- Nothing says a subagent's prompt was answered. So when that subagent's
-  next `PreToolUse` or `PostToolUse` comes, the session goes back to
-  `working` (`waiting_for`). Only that subagent counts, and only when its
-  prompt put the session into `waiting`. A wait the main session caused, by
-  its own `PermissionRequest` or `Notification`, stays until the main session
-  moves on.
+- Nothing says a subagent's prompt was answered. So `waiting_on` lists
+  whose prompts are open: subagent ids, and `null` for the main session's
+  own. A subagent's next `PreToolUse` or `PostToolUse`, or its
+  `SubagentStop`, takes it off the list. When the list is empty, the session
+  goes back to the state it had before the wait (`state_before_wait`). A
+  background agent that asks after the turn ended goes back to `idle`, and
+  that is not a finished turn: no `unseen`, no notification.
+- A main-session event in `STATE_FOR_EVENT`, other than `PermissionRequest`,
+  means the main session moved on: the wait ends, whoever asked. A
+  `Notification` never ends or takes over a wait. It comes without
+  `agent_id`, so while the session already waits it is most likely about
+  that same prompt. A `Notification` that starts a wait counts as the main
+  session's.
+- Known limit: one subagent with two prompts open at once leaves the wait on
+  its first tool event.
 - `unseen` means the session finished a turn while you weren't looking at it.
   Focusing it or sending a new prompt clears it.
 - Notifications fire on the transition, never while you look at that session.
@@ -381,6 +390,9 @@ entries with `fake_session()`.
 | Focus moves to an empty workspace | you look at no session | `test_empty_workspace_means_no_window`, `test_workspace_focus_reads_the_focused_window` |
 | `claude -p` or an SDK script | no notifications, no chip, not backed up; unknown counts as interactive | `test_headless_run_is_marked_and_never_announced`, `test_terminal_session_is_interactive`, `test_blocks_leave_out_headless_sessions`, `test_headless_sessions_are_not_backed_up` |
 | Mark or icon set long ago on a session that is still open | kept; forgotten 30 days after the session was last seen | `test_marks_and_icons_last_30_days_after_the_session_was_last_seen` |
+| A subagent's prompt, then the `Notification` for it (no `agent_id`) | the subagent's next tool event still ends the wait | `test_notification_for_a_subagent_prompt_keeps_it_answerable` |
+| Two subagents ask at once | waiting until both are answered | `test_two_subagent_prompts` |
+| A background agent asks after the turn ended | back to `idle` when answered, no "finished" notification, survives a daemon restart | `test_background_agent_prompt_returns_to_idle` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

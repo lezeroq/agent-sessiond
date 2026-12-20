@@ -74,11 +74,36 @@ class SubagentPromptTest(Sandbox):
         self.assertEqual(self.ev("PermissionRequest"), "waiting")
         self.ev("PermissionRequest", "a1")  # asks too, while the main session waits
         self.assertEqual(self.ev("PreToolUse", "a1"), "waiting")
-        self.ev("Stop")
+        self.assertEqual(self.ev("PostToolUse"), "working")  # the main session moved on
+
+    def test_notification_for_a_subagent_prompt_keeps_it_answerable(self):
         self.ev("UserPromptSubmit")
         self.ev("PermissionRequest", "a1")
-        self.ev("Notification", notification_type="permission_prompt")  # the main session's own
-        self.assertEqual(self.ev("PostToolUse", "a1"), "waiting")
+        self.ev("Notification", notification_type="permission_prompt")  # comes without agent_id
+        self.assertEqual(self.ev("PostToolUse", "a1"), "working")
+
+    def test_two_subagent_prompts(self):
+        self.ev("UserPromptSubmit")
+        self.ev("PermissionRequest", "a1")
+        self.ev("PermissionRequest", "a2")
+        self.assertEqual(self.ev("PostToolUse", "a1"), "waiting")  # a2's prompt is still on screen
+        self.assertEqual(self.ev("SubagentStop", "a2"), "working")
+
+    def test_background_agent_prompt_returns_to_idle(self):
+        shown = []
+        self.d.notifier.show = lambda *args: shown.append(args)
+        self.ev("UserPromptSubmit", ts_ms=1)
+        self.ev("Stop", ts_ms=2)
+        self.d.apply({"event": "Focus", "session_id": "s1"})  # you saw it finish
+        self.d.apply({"event": "Focus", "session_id": None})
+        shown.clear()
+        self.ev("PermissionRequest", "a1", ts_ms=10_000_000)
+        self.d.publish()
+        self.d = self.daemon().Daemon()  # the wait survives a daemon restart
+        self.d.notifier.show = lambda *args: shown.append(args)
+        self.assertEqual(self.ev("PostToolUse", "a1", ts_ms=10_000_100), "idle")
+        self.assertFalse(self.d.sessions["s1"].unseen)
+        self.assertEqual([args[1][0] for args in shown], ["❗"])  # no "✅ finished after 2h"
 
 
 class RecordStatusTest(Sandbox):

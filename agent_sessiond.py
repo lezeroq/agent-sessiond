@@ -370,7 +370,7 @@ class Session:
     PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "launch_cwd",
                "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
-               "started_ms", "user_name", "status_seen_ms", "waiting_for",
+               "started_ms", "user_name", "status_seen_ms", "waiting_on", "state_before_wait",
                "last_event", "last_event_ms",  # so an older record can't win after a restart
                "interactive")
 
@@ -401,7 +401,8 @@ class Session:
         self.user_name = None       # name set with /rename (from Claude's session record)
         self.status_seen_ms = 0     # statusUpdatedAt of the last applied session record
         self.last_prompt = ""
-        self.waiting_for = None     # the subagent whose permission prompt made this session wait
+        self.waiting_on = []        # whose permission prompts are open: subagent ids, None for the main session
+        self.state_before_wait = None  # where the session goes back to when subagents' prompts are answered
         self.interactive = None     # False: a headless run (`claude -p`, SDK); None: no record yet
 
     @property
@@ -628,13 +629,15 @@ class Daemon:
             self.claim_pid(s.pid, keep=s)
         s.refresh_title()
 
-    def transition(self, s, state, ts):
-        """Change state and run the side effects: notifications and the unseen flag."""
+    def transition(self, s, state, ts, turn_end=True):
+        """Change state and run the side effects: notifications and the unseen flag.
+        turn_end=False: back to idle after a prompt, nothing finished just now."""
         prev = s.state
         if state == prev:
             return
         s.state, s.state_since_ms = state, now_ms()
-        s.waiting_for = None
+        if state != "waiting":
+            s.waiting_on, s.state_before_wait = [], None
         looking = self.focused == s.id
         headless = s.interactive is False  # nobody sits at a `claude -p` run to be told
         if state == "working" and prev == "idle":
@@ -648,17 +651,34 @@ class Daemon:
         if state == "idle":
             s.activity = ""
             turn_s = (ts - (s.turn_started_ms or ts)) / 1000
-            if not looking:
+            if not looking and turn_end:
                 s.unseen = True
                 if turn_s >= NOTIFY_TURN_S and not headless:
                     self.notifier.show(s.id, f"✅ {s.title}", f"finished after {fmt_age(turn_s)}", "normal")
 
+    def wait(self, s, who, ts):
+        """A permission prompt is open. who: the subagent that asked, None for the main session."""
+        if s.state != "waiting":
+            s.state_before_wait = s.state
+            self.transition(s, "waiting", ts)
+        elif not s.waiting_on:
+            s.waiting_on.append(None)  # a wait we can't name (a record): only a main event ends it
+        if who not in s.waiting_on:
+            s.waiting_on.append(who)
+
+    def answered(self, s, aid, ts):
+        """No hook says a subagent's prompt was answered: its next tool event or its end does."""
+        if aid in s.waiting_on:
+            s.waiting_on.remove(aid)
+            if not s.waiting_on:
+                self.transition(s, s.state_before_wait or "working", ts, turn_end=False)
+
     def on_main(self, s, ev, name, ts):
-        s.waiting_for = None  # a wait from here on is the main session's own
         if name == "Notification":
             if ev.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
                 s.message = ev.get("message") or s.message
-                self.transition(s, "waiting", ts)
+                if s.state != "waiting":  # else most likely the prompt we wait on: it has no agent_id
+                    self.wait(s, None, ts)
             return
         if name not in STATE_FOR_EVENT:
             return
@@ -668,12 +688,15 @@ class Daemon:
             s.activity = ev["activity"]
         if name == "PermissionRequest":
             s.message = ev.get("activity") or ""
-        self.transition(s, STATE_FOR_EVENT[name], ts)
+            self.wait(s, None, ts)
+            return
+        self.transition(s, STATE_FOR_EVENT[name], ts)  # the main session moved on: any wait ends
 
     def on_subagent(self, s, ev, name, ts):
         aid = ev["agent_id"]
         if name == "SubagentStop":
             s.subagents.pop(aid, None)
+            self.answered(s, aid, ts)
             return
         sub = s.subagents.setdefault(aid, {"type": ev.get("agent_type") or "agent",
                                            "started_ms": ts, "last_ms": ts, "activity": ""})
@@ -684,11 +707,10 @@ class Daemon:
             sub["activity"] = ev["activity"]
         if name == "PermissionRequest":  # the prompt shows in the main session's UI
             s.message = f"[{sub['type']}] {ev.get('activity') or ''}".strip()
-            if s.state != "waiting":
-                self.transition(s, "waiting", ts)
-                s.waiting_for = aid
-        elif name in ("PreToolUse", "PostToolUse") and s.waiting_for == aid:
-            self.transition(s, "working", ts)  # its prompt was answered; no other event says so
+            self.wait(s, aid, ts)
+        elif name in ("PreToolUse", "PostToolUse"):
+            # shortcut: one subagent with two open prompts ends the wait on its first tool event
+            self.answered(s, aid, ts)
 
     def on_focus(self, sid):
         s = self.sessions.get(sid) if sid else None
