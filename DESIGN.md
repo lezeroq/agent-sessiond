@@ -102,7 +102,9 @@ the bar every second, `pick`, `next`, `focus`, `save` and `restore` from clicks
 and keybindings. One is long-lived: `watch`, run by
 `agent-sessions-i3.service`. It follows i3 focus and tells the daemon which
 session you are looking at (the only event the adapter sends), and a thread in
-it takes the automatic backups.
+it takes the automatic backups. i3 sends no window event when focus moves to
+an empty workspace, so the watcher also follows workspace focus and then reads
+the focused window from the tree: none means you look at no session.
 
 ## Decisions
 
@@ -351,6 +353,7 @@ entries with `fake_session()`.
 | Esc right after a hook (no Stop hook comes) | the record's `idle` ends the turn after 1.5 s; never ends a wait | `test_esc_right_after_a_hook_ends_the_turn`, `test_fresh_idle_record_gives_hooks_time_to_arrive`, `test_idle_record_never_ends_a_wait` |
 | Daemon restart while a session waits | a record older than the last hook doesn't win | `test_waiting_survives_a_daemon_restart` |
 | A folder or AI title that starts with "todo" | no mark; only a `/rename TODO: …` counts | `test_only_a_name_you_set_counts_as_a_mark` |
+| Focus moves to an empty workspace | you look at no session | `test_empty_workspace_means_no_window`, `test_workspace_focus_reads_the_focused_window` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

@@ -1066,8 +1066,27 @@ def backup_loop():
         time.sleep(SAMPLE_S)
 
 
+def focused_leaf(tree):
+    return next((leaf for leaf in leaves(tree) if leaf.get("focused")), None)
+
+
+def focus_change(ev, get_tree):
+    """(changed, window) for one i3 event: the window you now look at, None for none.
+
+    i3 sends no window event when focus moves to an empty workspace, so a
+    workspace focus reads the focused window from the tree. "title" covers the
+    gnome-terminal fallback: the focused window's title becomes the session
+    title only after Claude sets it."""
+    if "current" in ev:  # a workspace event
+        return (True, focused_leaf(get_tree())) if ev.get("change") == "focus" else (False, None)
+    con = ev.get("container") or {}
+    if ev.get("change") in ("focus", "title") and con.get("focused"):
+        return True, con
+    return False, None
+
+
 def cmd_watch():
-    """Follow i3 window focus; report which session (if any) is being looked at.
+    """Follow i3 focus; report which session (if any) is being looked at.
 
     A background thread takes the automatic backups.
     """
@@ -1082,20 +1101,20 @@ def cmd_watch():
             tell_daemon(sid)
             last = sid
 
-    tree = json.loads(i3("-t", "get_tree"))
-    report(next((l for l in leaves(tree) if l.get("focused")), None))
+    def tree():
+        return json.loads(i3("-t", "get_tree"))
+
+    report(focused_leaf(tree()))
     while True:
-        proc = subprocess.Popen(["i3-msg", "-t", "subscribe", "-m", '["window"]'],
+        proc = subprocess.Popen(["i3-msg", "-t", "subscribe", "-m", '["window","workspace"]'],
                                 stdout=subprocess.PIPE, text=True)
         for line in proc.stdout:
             try:
-                ev = json.loads(line)
-            except ValueError:
+                changed, leaf = focus_change(json.loads(line), tree)
+            except ValueError:  # a bad line, or no tree while i3 restarts
                 continue
-            # "title" covers the gnome-terminal fallback: the focused window's
-            # title becomes the session title only after Claude sets it.
-            if ev.get("change") in ("focus", "title") and ev.get("container", {}).get("focused"):
-                report(ev["container"])
+            if changed:
+                report(leaf)
         proc.wait()
         time.sleep(2)  # i3 restarted; resubscribe
 
