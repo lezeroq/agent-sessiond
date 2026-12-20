@@ -175,7 +175,9 @@ session shows up on a pid, any other session on that pid is dropped
   That includes the last hook event and its time, so a record older than
   it can't flip `waiting` to `working`.
 - `claude --resume`: marks and icons live in `$STATE_DIR` keyed by session id,
-  and resume keeps the id. They are forgotten after 30 days unused.
+  and resume keeps the id. They are forgotten 30 days after the session was
+  last seen. A live session's "last seen" is saved once a day, so a session
+  open for a month keeps them across a reboot.
 - A new session's icon is derived from its id, skipping icons other live
   sessions use, and stored with the marks.
 
@@ -378,6 +380,7 @@ entries with `fake_session()`.
 | A folder or AI title that starts with "todo" | no mark; only a `/rename TODO: …` counts | `test_only_a_name_you_set_counts_as_a_mark` |
 | Focus moves to an empty workspace | you look at no session | `test_empty_workspace_means_no_window`, `test_workspace_focus_reads_the_focused_window` |
 | `claude -p` or an SDK script | no notifications, no chip, not backed up; unknown counts as interactive | `test_headless_run_is_marked_and_never_announced`, `test_terminal_session_is_interactive`, `test_blocks_leave_out_headless_sessions`, `test_headless_sessions_are_not_backed_up` |
+| Mark or icon set long ago on a session that is still open | kept; forgotten 30 days after the session was last seen | `test_marks_and_icons_last_30_days_after_the_session_was_last_seen` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

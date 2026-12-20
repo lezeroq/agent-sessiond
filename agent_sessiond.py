@@ -62,6 +62,7 @@ SOCK = os.path.join(OUT_DIR, "events.sock")
 TICK_S = 2.0
 SUBAGENT_STALE_S = 30 * 60
 FORGET_MS = 30 * 86400 * 1000  # marks/icons of sessions not seen for a month
+SEEN_SAVE_MS = 86400 * 1000    # a live session's mark/icon "last seen" is saved this often
 CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 # Claude Code keeps one record per running process here: pid, sessionId, cwd,
 # name and a coarse status. It lets us list sessions that never fired a hook.
@@ -771,17 +772,17 @@ class Daemon:
             s.commands = running_commands(s.pid) if s.pid else 0
             s.subagents = {aid: sub for aid, sub in s.subagents.items()
                            if now - sub["last_ms"] <= SUBAGENT_STALE_S * 1000}
-        stale_marks = [k for k, v in self.marks.items()
-                       if k not in self.sessions and now - v["ts_ms"] > FORGET_MS]
-        for k in stale_marks:
-            del self.marks[k]
-        if stale_marks:
-            save_json(state_path("marks.json"), self.marks)
-        for k, v in list(self.icons.items()):
-            if k in self.sessions:
-                v["ts_ms"] = now  # in memory only; saved with the next change
-            elif now - v.get("ts_ms", 0) > FORGET_MS:
-                del self.icons[k]
+        # ts_ms is when the session was last seen. Saved, so a reboot doesn't lose it.
+        for store, name in ((self.marks, "marks.json"), (self.icons, "icons.json")):
+            changed = False
+            for k, v in list(store.items()):
+                if k in self.sessions and now - v.get("ts_ms", 0) > SEEN_SAVE_MS:
+                    v["ts_ms"], changed = now, True
+                elif k not in self.sessions and now - v.get("ts_ms", 0) > FORGET_MS:
+                    del store[k]
+                    changed = True
+            if changed:
+                save_json(state_path(name), store)
 
     def publish(self):
         """Write sessions.json / sessions.txt when their content changed."""

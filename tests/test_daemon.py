@@ -37,6 +37,23 @@ class MarkTest(Sandbox):
         self.assertEqual(s.to_json(None, False, None)["mark"], "TODO: x")
 
 
+class ForgetTest(Sandbox):
+    def test_marks_and_icons_last_30_days_after_the_session_was_last_seen(self):
+        m = self.daemon()
+        old = m.now_ms() - 31 * 86400 * 1000
+        write_json(os.path.join(self.state_dir, "marks.json"), {"s1": {"text": "TODO", "ts_ms": old}})
+        write_json(os.path.join(self.state_dir, "icons.json"), {"s1": {"name": "owl", "ts_ms": old}})
+        d = m.Daemon()
+        d.apply({"event": "SessionStart", "session_id": "s1"})  # no pid: alive until SessionEnd
+        d.tick()
+        for name in ("marks.json", "icons.json"):  # on disk, so a reboot keeps it
+            self.assertGreater(m.load_json(os.path.join(self.state_dir, name), {})["s1"]["ts_ms"], old)
+        d.apply({"event": "SessionEnd", "session_id": "s1"})
+        d.tick()
+        d = m.Daemon()
+        self.assertEqual((d.marks["s1"]["text"], d.icons["s1"]["name"]), ("TODO", "owl"))
+
+
 class SubagentPromptTest(Sandbox):
     def setUp(self):
         super().setUp()
