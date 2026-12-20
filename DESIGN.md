@@ -122,6 +122,12 @@ A session is `waiting`, `working` or `idle`, plus an `unseen` flag.
 After you approve a permission prompt, the session stays `waiting` until the
 tool call finishes, as Claude Code sends no hook event in between.
 
+Notifications go through `notify-send -p`, so the next one for a session
+replaces the last (`-r`) and has a Focus action (`-A`). `notify-send` before
+libnotify 0.7.10 (Ubuntu 22.04) has none of these options and exits. After the
+first such failure the daemon sends plain notifications. They are closed with
+`busctl`, as it comes with systemd and `gdbus` may be missing.
+
 ### One claude process, one live session
 
 `/clear` and `/resume` give the same process a new session id. So when a
@@ -306,6 +312,8 @@ entries with `fake_session()`.
 | Several ignored restarts | only the last one is protected | `test_rotation_protects_only_the_last_restart` |
 | A typo in the env file | defaults, no crash | `test_bad_number_in_env_file_falls_back` |
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
+| `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
+| No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 
 The daemon's state machine and notifications have no tests yet.
 

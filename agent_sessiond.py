@@ -276,6 +276,7 @@ class Notifier:
 
         self.ids = {}  # session id -> notification id
         self.lock = threading.Lock()
+        self.plain = False  # notify-send before 0.7.10 (Ubuntu 22.04): no -p, -r or -A
 
     def show(self, sid, summary, body, urgency):
         import threading
@@ -288,25 +289,32 @@ class Notifier:
         import shlex
         import subprocess
 
-        cmd = ["notify-send", "-a", "agent-sessiond", "-u", urgency, "-p"]
-        with self.lock:
-            old = self.ids.get(sid)
-        if old:
-            cmd += ["-r", str(old)]
-        if FOCUS_CMD:
-            cmd += ["-A", "focus=Focus"]
-        cmd += [summary, body]
+        cmd = ["notify-send", "-a", "agent-sessiond", "-u", urgency]
+        if not self.plain:
+            cmd.append("-p")
+            with self.lock:
+                old = self.ids.get(sid)
+            if old:
+                cmd += ["-r", str(old)]
+            if FOCUS_CMD:
+                cmd += ["-A", "focus=Focus"]
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            proc = subprocess.Popen(cmd + [summary, body], stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
         except OSError as e:
             log(f"notify-send failed: {e}")
             return
-        first = proc.stdout.readline().strip()
-        if first.isdigit():
-            with self.lock:
-                self.ids[sid] = int(first)
-        action = proc.stdout.read().strip()
-        proc.wait()
+        with proc:
+            first = proc.stdout.readline().strip()
+            if first.isdigit():
+                with self.lock:
+                    self.ids[sid] = int(first)
+            action = proc.stdout.read().strip()
+        if proc.returncode and not first.isdigit() and not self.plain:
+            # An old notify-send exits on the options it doesn't know: no replace, no Focus.
+            self.plain = True
+            self._run(sid, summary, body, urgency)
+            return
         if action == "focus" and FOCUS_CMD:
             subprocess.run(shlex.split(FOCUS_CMD.replace("{id}", sid)), check=False)
 
@@ -315,12 +323,16 @@ class Notifier:
 
         with self.lock:
             nid = self.ids.pop(sid, None)
-        if nid:
+        if not nid:
+            return
+        try:  # busctl comes with systemd; gdbus may be missing (Ubuntu without libglib2.0-bin)
             subprocess.Popen(
-                ["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
-                 "--object-path", "/org/freedesktop/Notifications",
-                 "--method", "org.freedesktop.Notifications.CloseNotification", str(nid)],
+                ["busctl", "--user", "call", "org.freedesktop.Notifications",
+                 "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+                 "CloseNotification", "u", str(nid)],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            log(f"busctl failed: {e}")
 
 
 # ----------------------------------------------------------------- daemon side

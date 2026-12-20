@@ -214,6 +214,8 @@ file: the two above plus `AGENT_SESSIONS_MAX_CHIPS` (default 12) and
 
 - After you approve a permission prompt the session stays "waiting" until that
   tool call finishes: Claude Code sends no hook event in between.
+- With `notify-send` older than 0.7.10 (Ubuntu 22.04), notifications have no
+  Focus action and don't replace each other.
 - `~/.claude/sessions/` is Claude Code's internal format. If it changes,
   discovery stops but hook-based tracking keeps working.
 - Title matching for terminals without `WINDOWID` picks the first window when
