@@ -34,7 +34,7 @@ title, state and age, project, current tool, subagents, mark and your last
 prompt; Enter or a click focuses that session's terminal window.
 
 Desktop notifications (any freedesktop daemon, e.g. dunst) fire when a session
-starts waiting for you or finishes a turn that took more than a minute, unless
+starts waiting for you or finishes a turn that took a minute or more, unless
 you are looking at it. Their "Focus" action jumps to the window.
 
 ## Install
@@ -230,6 +230,7 @@ examples/i3/                 i3, i3status and wrapper snippets
 install.sh                   install units and commands
 install-claude-hooks.sh      register the Claude Code hook
 tests/                       unit tests, stdlib only: python3 -m unittest discover -s tests -v
+DESIGN.md                    how it works and why, for whoever changes it next
 ```
 
 ## License
