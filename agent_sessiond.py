@@ -27,6 +27,7 @@ Optional environment (systemd: ~/.config/agent-sessiond.env):
 import json
 import os
 import socket
+import stat
 import sys
 import time
 
@@ -34,8 +35,27 @@ import time
 # only the daemon needs (glob, selectors, shlex, subprocess, threading) are
 # imported where they are used.
 
+def private_dir(path):
+    """Create path (0700) if missing. True only if it is a real directory that only we can use."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return False
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077
+
+
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/agent-sessiond-{os.getuid()}"
 OUT_DIR = os.environ.get("AGENT_SESSIOND_DIR") or os.path.join(RUNTIME, "agent-sessiond")
+# The /tmp fallback is shared: another local user could create it first, then own
+# events.sock and read every event. It must be ours alone, or nothing is sent or read.
+TRUSTED = (bool(os.environ.get("AGENT_SESSIOND_DIR") or os.environ.get("XDG_RUNTIME_DIR"))
+           or private_dir(RUNTIME))
 STATE_DIR = os.environ.get("AGENT_SESSIOND_STATE_DIR") or os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "agent-sessiond")
 SOCK = os.path.join(OUT_DIR, "events.sock")
@@ -168,6 +188,8 @@ def running_commands(pid):
 # ---------------------------------------------------------------- client side
 
 def send(event):
+    if not TRUSTED:
+        return False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(0.3)
@@ -260,6 +282,9 @@ def cmd_icon(name):
 
 
 def cmd_list():
+    if not TRUSTED:
+        print(f"no data: {RUNTIME} is not private", file=sys.stderr)
+        return 1
     try:
         with open(os.path.join(OUT_DIR, "sessions.json")) as f:
             sys.stdout.write(f.read())
@@ -809,6 +834,10 @@ def save_json(path, obj):
 def cmd_daemon():
     import selectors
 
+    if not TRUSTED:
+        log(f"refusing to start: {RUNTIME} must be a directory of yours with mode 0700, "
+            "not a symlink. Remove it, or set XDG_RUNTIME_DIR.")
+        return 1
     os.makedirs(OUT_DIR, mode=0o700, exist_ok=True)
     try:
         os.unlink(SOCK)

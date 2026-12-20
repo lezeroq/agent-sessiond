@@ -72,6 +72,16 @@ prompts, no stop. And python exits 2 when the file is gone, as after moving the
 checkout. Running the script again replaces our hook from any path and keeps
 every other hook.
 
+**Where the files live.** `$XDG_RUNTIME_DIR/agent-sessiond/` holds
+`events.sock`, `sessions.json` and `sessions.txt` (`AGENT_SESSIOND_DIR`
+overrides it). Without `XDG_RUNTIME_DIR`, everything falls back to
+`/tmp/agent-sessiond-<uid>/`. Another local user could create that first,
+then own `events.sock` and read every hook event. So it's created with mode
+0700 and used only if it is a real directory, ours, with no group or other
+permission bits. If not, the hook and `mark`/`icon` send nothing, the daemon
+logs an error and exits 1, and the adapter acts as if the daemon is not
+running.
+
 **Daemon** (`agent_sessiond.py daemon`). One process, one thread, a selector
 loop on the socket. It applies events as they arrive. Every 2 s, `tick()`
 reads Claude's per-process records, drops sessions whose process died,
@@ -324,6 +334,7 @@ entries with `fake_session()`.
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
 | The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
 | A hook event with a non-string `session_id` | ignored; a restart skips such entries | `test_non_string_session_id_is_ignored`, `test_restore_skips_bad_ids` |
+| `/tmp` fallback created by someone else, a symlink, or group/other bits | not used | `test_only_our_own_0700_directory_is_used`, `test_untrusted_runtime_dir_is_not_used` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

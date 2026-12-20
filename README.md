@@ -155,7 +155,9 @@ old workspaces.
 
 ## Data contract
 
-`$XDG_RUNTIME_DIR/agent-sessiond/sessions.json`, replaced atomically:
+`$XDG_RUNTIME_DIR/agent-sessiond/sessions.json`, replaced atomically.
+Without `XDG_RUNTIME_DIR` it's `/tmp/agent-sessiond-<uid>/agent-sessiond/`,
+and `/tmp/agent-sessiond-<uid>` must be yours with mode 0700, or nothing runs.
 
 ```jsonc
 {
