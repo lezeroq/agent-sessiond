@@ -66,6 +66,12 @@ its window variables (`WINDOWID` and friends), and sends one JSON line to
 and the hook still exits 0. Modules only the daemon needs are imported inside
 the functions that use them, so the hook starts fast.
 
+`install-claude-hooks.sh` registers it as `python3 -I -S '<checkout>/agent_sessiond.py'
+hook || true`. Claude Code treats exit code 2 as blocking: no tool calls, no
+prompts, no stop. And python exits 2 when the file is gone, as after moving the
+checkout. Running the script again replaces our hook from any path and keeps
+every other hook.
+
 **Daemon** (`agent_sessiond.py daemon`). One process, one thread, a selector
 loop on the socket. It applies events as they arrive. Every 2 s, `tick()`
 reads Claude's per-process records, drops sessions whose process died,
@@ -312,6 +318,7 @@ entries with `fake_session()`.
 | Several ignored restarts | only the last one is protected | `test_rotation_protects_only_the_last_restart` |
 | A typo in the env file | defaults, no crash | `test_bad_number_in_env_file_falls_back` |
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
+| The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

@@ -70,6 +70,10 @@ systemctl --user restart agent-sessions-i3.service # the watcher, which also tak
 The bar and the keybindings run the adapter fresh each time and need no
 restart. (`./install.sh` restarts both, in this order.)
 
+Moved the checkout? Run `./install.sh` and `./install-claude-hooks.sh` again
+from the new place. The hook from the old path is replaced. Until then it
+does nothing, and Claude works as usual.
+
 ## Inside a Claude session
 
 Run these with `!` at the Claude prompt, so they know which session they belong to:
