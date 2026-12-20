@@ -491,7 +491,7 @@ class Daemon:
         doc = load_json(os.path.join(OUT_DIR, "sessions.json"), {})
         for item in doc.get("sessions", []):
             p = item.get("_persist") or {}
-            if not p.get("id"):
+            if not p.get("id") or not isinstance(p["id"], str):
                 continue
             s = Session(p["id"])
             for k, v in p.items():
@@ -563,9 +563,11 @@ class Daemon:
         return s
 
     def apply(self, ev):
-        name = ev.get("event")
+        name, sid = ev.get("event"), ev.get("session_id")
+        if sid is not None and not isinstance(sid, str):
+            return  # it would be published, and the next restore() would fail on it
         if name == "Focus":
-            self.on_focus(ev.get("session_id"))
+            self.on_focus(sid)
             return
         if name == "Mark":
             self.on_mark(ev.get("pid"), ev.get("text") or "")
@@ -573,7 +575,6 @@ class Daemon:
         if name == "Icon":
             self.on_icon(ev.get("pid"), ev.get("name"))
             return
-        sid = ev.get("session_id")
         if not sid or not name:
             return
         if name == "SessionEnd":
@@ -846,10 +847,16 @@ def cmd_daemon():
                     d.apply(json.loads(line))
                 except Exception as e:  # noqa: BLE001 -- one bad event must not kill the daemon
                     log(f"bad event: {e!r}")
-            d.publish()
+            try:
+                d.publish()
+            except Exception as e:  # noqa: BLE001 -- logged; the next round tries again
+                log(f"publish failed: {e!r}")
         if time.monotonic() >= next_tick:
-            d.tick()
-            d.publish()
+            try:
+                d.tick()
+                d.publish()
+            except Exception as e:  # noqa: BLE001 -- one bad round must not kill the daemon
+                log(f"tick failed: {e!r}")
             next_tick = time.monotonic() + TICK_S
 
 

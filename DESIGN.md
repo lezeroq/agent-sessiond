@@ -77,7 +77,10 @@ loop on the socket. It applies events as they arrive. Every 2 s, `tick()`
 reads Claude's per-process records, drops sessions whose process died,
 refreshes titles from the transcripts, counts running shell commands and
 forgets subagents silent for 30 minutes. `publish()` writes `sessions.json`
-and `sessions.txt` atomically, and only when the content changed.
+and `sessions.txt` atomically, and only when the content changed. A bad
+event, or a tick or publish that raises, is logged and the loop goes on.
+Events whose `session_id` isn't a string are ignored, as one used to get
+published and then stop the daemon from starting.
 
 **Commands inside a session** (`mark`, `unmark`, `icon`). They send an event
 tagged with the pid of the `claude` process they run under, and the daemon maps
@@ -319,6 +322,7 @@ entries with `fake_session()`.
 | A typo in the env file | defaults, no crash | `test_bad_number_in_env_file_falls_back` |
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
 | The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
+| A hook event with a non-string `session_id` | ignored; a restart skips such entries | `test_non_string_session_id_is_ignored`, `test_restore_skips_bad_ids` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 
