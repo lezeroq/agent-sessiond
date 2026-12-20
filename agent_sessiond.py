@@ -256,6 +256,10 @@ def send_from_session(cmd, usage, event):
         print(f"{cmd}: not running inside a Claude Code session (use `! {usage}` in Claude)",
               file=sys.stderr)
         return False
+    if not TRUSTED:
+        print(f"{cmd}: {RUNTIME} is not private, so nothing is sent. Set XDG_RUNTIME_DIR.",
+              file=sys.stderr)
+        return False
     if not send({**event, "pid": pid, "ts_ms": now_ms()}):
         print(f"{cmd}: agent-sessiond is not running", file=sys.stderr)
         return False

@@ -78,9 +78,9 @@ overrides it). Without `XDG_RUNTIME_DIR`, everything falls back to
 `/tmp/agent-sessiond-<uid>/`. Another local user could create that first,
 then own `events.sock` and read every hook event. So it's created with mode
 0700 and used only if it is a real directory, ours, with no group or other
-permission bits. If not, the hook and `mark`/`icon` send nothing, the daemon
-logs an error and exits 1, and the adapter acts as if the daemon is not
-running.
+permission bits. If not, the hook sends nothing, `mark`/`icon` say the
+directory is not private, the daemon logs an error and exits 1, and the
+adapter acts as if the daemon is not running.
 
 **Daemon** (`agent_sessiond.py daemon`). One process, one thread, a selector
 loop on the socket. It applies events as they arrive. Every 2 s, `tick()`
@@ -388,7 +388,7 @@ entries with `fake_session()`.
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
 | The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
 | A hook event with a non-string `session_id` | ignored; a restart skips such entries | `test_non_string_session_id_is_ignored`, `test_restore_skips_bad_ids` |
-| `/tmp` fallback created by someone else, a symlink, or group/other bits | not used | `test_only_our_own_0700_directory_is_used`, `test_untrusted_runtime_dir_is_not_used` |
+| `/tmp` fallback created by someone else, a symlink, or group/other bits | not used | `test_only_our_own_0700_directory_is_used`, `test_untrusted_runtime_dir_is_not_used`, `test_refused_fallback_at_import` |
 | A subagent's permission prompt is answered | back to `working` on that subagent's next tool event, not another's; a wait the main session caused stays | `test_answered_subagent_prompt_clears_waiting`, `test_main_session_prompt_is_not_cleared_by_a_subagent` |
 | Esc right after a hook (no Stop hook comes) | the record's `idle` ends the turn after 1.5 s; never ends a wait | `test_esc_right_after_a_hook_ends_the_turn`, `test_fresh_idle_record_gives_hooks_time_to_arrive`, `test_idle_record_never_ends_a_wait` |
 | Esc, then a subagent event a few ms after the record | still ends the turn, also across a daemon restart | `test_esc_with_a_subagent_event_after_it_still_ends_the_turn` |

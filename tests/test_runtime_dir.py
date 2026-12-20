@@ -4,6 +4,7 @@ import os
 import socket
 import stat
 import unittest
+from unittest import mock
 
 from support import Sandbox, fake_session, write_json
 
@@ -41,6 +42,21 @@ class PrivateDirTest(Sandbox):
         write_json(a.DATA, {"sessions": [fake_session("s1", "one")]})
         a.TRUSTED = False
         self.assertIsNone(a.load())
+
+    def test_refused_fallback_at_import(self):
+        del os.environ["AGENT_SESSIOND_DIR"], os.environ["XDG_RUNTIME_DIR"]
+        # Someone else's 0777 /tmp/agent-sessiond-<uid>, faked so the real /tmp is untouched.
+        theirs = os.stat_result((stat.S_IFDIR | 0o777, 0, 0, 0, os.getuid() + 1, 0, 0, 0, 0, 0))
+        with mock.patch("os.mkdir", side_effect=FileExistsError), mock.patch("os.lstat", return_value=theirs):
+            m, a = self.daemon(), self.adapter()
+        self.assertEqual(m.RUNTIME, f"/tmp/agent-sessiond-{os.getuid()}")
+        self.assertFalse(m.TRUSTED)
+        self.assertFalse(a.TRUSTED)
+        m.find_agent_ancestor = lambda pid: 4242
+        for cmd in (lambda: m.cmd_mark("TODO"), lambda: m.cmd_icon("owl")):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cmd(), 1)
+            self.assertIn("is not private", err.getvalue())
 
 
 if __name__ == "__main__":
