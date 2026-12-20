@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""agent-sessiond (spike): track running Claude Code sessions for status bars.
+"""agent-sessiond: track running Claude Code sessions for status bars.
 
 One file, stdlib only:
 

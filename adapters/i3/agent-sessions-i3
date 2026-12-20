@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""i3 adapter for agent-sessiond (spike).
+"""i3 adapter for agent-sessiond.
 
   agent-sessions-i3 blocks     print an i3bar JSON array: one chip per agent session
   agent-sessions-i3 pick [ID] [--at X,Y]
@@ -183,7 +183,8 @@ def extras(s, markup=True):
 
 def chip(s):
     k = kind(s)
-    spin = SPINNER[int(time.time()) % len(SPINNER)] if k == "working" else ""
+    spin = (f'<span foreground="{C[k]}">{SPINNER[int(time.time()) % len(SPINNER)]}</span>'
+            if k == "working" else "")
     title_attrs = f'foreground="{C["text"] if k != "idle" else C["dim"]}"'
     if k in ("waiting", "unseen"):
         title_attrs += ' weight="bold"'
@@ -191,7 +192,7 @@ def chip(s):
         title_attrs += ' underline="single"'
     title = f' <span {title_attrs}>{esc(short(s["title"]))}</span>' if TITLE_LEN else ""
     icon_attrs = f'foreground="{C[k]}"' + (' underline="single"' if s.get("focused") else "")
-    text = f'<span {icon_attrs}>{glyph(s)}</span>{spin and f"<span foreground=\"{C[k]}\">{spin}</span>"}{title}{extras(s)}'
+    text = f'<span {icon_attrs}>{glyph(s)}</span>{spin}{title}{extras(s)}'
     block = {"full_text": text, "markup": "pango", "name": "agent_sessions", "instance": s["id"],
              "separator": False, "separator_block_width": 14}
     if k == "waiting":
