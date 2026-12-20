@@ -160,7 +160,8 @@ class RestoreFlowTest(Sandbox):
         write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": [fake_session("s2", "two")]})
         a.write_backup([entry("s1"), entry("s2"), entry("s3")], "auto", "old", 1_000_000)
         a.write_backup([entry("s2")], "auto", self.d, 2_000_000)
-        self.launched, self.notes, self.pick, self.rofi = [], [], "", None
+        self.launched, self.notes, self.pick, self.rofi, self.alive = [], [], "", None, True
+        a.daemon_alive = lambda: self.alive
         a.launch_and_place = lambda ss: (self.launched.extend(s["id"] for s in ss) or [s["id"] for s in ss], [])
         a.notify = self.notes.append
         which = mock.patch.object(a.shutil, "which", lambda name: "/usr/bin/" + name)
@@ -209,9 +210,24 @@ class RestoreFlowTest(Sandbox):
         self.assertEqual((self.launched, self.rofi), ([], None))
         self.assertEqual(self.notes, ["agent-sessiond is not running"])
 
+    def test_refuses_with_a_stale_file_when_the_daemon_is_stopped(self):
+        self.alive = False  # sessions.json in /run outlives the daemon
+        self.pick = "1"
+        self.assertEqual(self.a.cmd_restore(), 1)
+        self.assertEqual((self.launched, self.rofi), ([], None))
+        self.assertEqual(self.notes, ["agent-sessiond is not running"])
+
     def test_refuses_when_the_daemon_stops_while_the_list_is_open(self):
         def pick_after_daemon_stops(cmd, **kw):
             os.unlink(os.path.join(self.out_dir, "sessions.json"))
+            return subprocess.CompletedProcess(cmd, 0, stdout="1", stderr="")
+        self.a.run = pick_after_daemon_stops
+        self.assertEqual(self.a.cmd_restore(), 1)
+        self.assertEqual((self.launched, self.notes), ([], ["agent-sessiond is not running"]))
+
+    def test_refuses_when_the_daemon_stops_while_the_list_is_open_leaving_its_file(self):
+        def pick_after_daemon_stops(cmd, **kw):
+            self.alive = False
             return subprocess.CompletedProcess(cmd, 0, stdout="1", stderr="")
         self.a.run = pick_after_daemon_stops
         self.assertEqual(self.a.cmd_restore(), 1)

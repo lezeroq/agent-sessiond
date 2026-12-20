@@ -144,7 +144,8 @@ hides the chip until the next restart.
 
 Restore needs agent-sessiond running: without its session list it cannot
 tell which sessions are already open, so it says so and stops rather than
-start a second claude on a live conversation.
+start a second claude on a live conversation. While the daemon is stopped,
+the bar shows `off`.
 
 Restore runs plain `claude --resume <id>`: flags the session was started with
 (`--model`, `--permission-mode`, …) are not repeated. The terminal command is

@@ -148,6 +148,20 @@ def load():
         return None
 
 
+def daemon_alive():
+    """True if the daemon accepts a connection on events.sock (nothing is sent).
+    sessions.json stays in /run after the daemon stops, so it alone proves nothing."""
+    if not TRUSTED:
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.3)
+            s.connect(SOCK)
+    except OSError:
+        return False
+    return True
+
+
 def age(ms):
     s = max(0, int(time.time() - ms / 1000))
     if s < 60:
@@ -224,7 +238,7 @@ def chip(s):
 
 
 def cmd_blocks():
-    doc = load()
+    doc = load() if daemon_alive() else None  # "off", not frozen states from a stale file
     base = {"name": "agent_sessions", "markup": "pango"}
     if doc is None:
         out = [{**base, "instance": "none", "full_text": f'<span foreground="{C["idle"]}">{ICON} off</span>'}]
@@ -985,10 +999,10 @@ def cmd_restore(at=None):
 
 def running_or_none():
     """Ids of the running sessions, or None (and a notice) when sessions.json cannot be
-    read. Unknown is not "nothing running": restoring then could start a second claude
-    on a session that is already open."""
+    read or the daemon doesn't answer. Unknown is not "nothing running": restoring then
+    could start a second claude on a session that is already open."""
     doc = load()
-    if doc is None:
+    if doc is None or not daemon_alive():
         notify("agent-sessiond is not running")
         return None
     return running_ids(doc)

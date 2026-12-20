@@ -97,7 +97,10 @@ tagged with the pid of the `claude` process they run under, and the daemon maps
 the pid to the session.
 
 **i3 adapter** (`adapters/i3/agent-sessions-i3`). It reads `sessions.json` and
-never asks the daemon anything. Most commands are short-lived: `blocks` from
+never asks the daemon anything. It only checks that the daemon accepts a
+connection on `events.sock` (`daemon_alive()`), as `sessions.json` stays in
+`/run` after the daemon stops. Without that, `blocks` shows the "off" chip
+rather than frozen states. Most commands are short-lived: `blocks` from
 the bar every second, `pick`, `next`, `focus`, `save` and `restore` from clicks
 and keybindings. One is long-lived: `watch`, run by
 `agent-sessions-i3.service`. It follows i3 focus and tells the daemon which
@@ -285,9 +288,12 @@ You pick a backup, and restore starts every session in it that isn't running
 
 Not starting a session twice takes three guards:
 
-- If `sessions.json` can't be read, restore says "agent-sessiond is not
-  running" and stops. Unknown is not "nothing running". It checks again
-  after the list closes, as the list may have been open for a while.
+- If `sessions.json` can't be read, or the daemon doesn't accept a
+  connection, restore says "agent-sessiond is not running" and stops.
+  Unknown is not "nothing running". It checks again after the list closes,
+  as the list may have been open for a while. The file alone proves
+  nothing: it outlives the daemon. It isn't deleted when the daemon exits,
+  as the daemon reloads its state from it on restart.
 - `restore.lock` (`flock`) keeps a second restore out while one runs.
 - `launched.json` lists the ids started in the last 2 minutes, until the
   daemon sees their processes. Only ids whose terminal started go there, so a
@@ -337,6 +343,7 @@ entries with `fake_session()`.
 | When the watcher writes a backup | the five rules above | `tests/test_autobackup.py` (`test_writes_after_state_holds_30s`, `test_at_least_60s_between_automatic_backups`, `test_skips_while_system_is_stopping`, ...) |
 | Restore pressed twice before the daemon sees the new processes | no second `claude` | `test_second_restore_does_not_relaunch` |
 | Daemon not running, or stops while the list is open | restore refuses | `test_refuses_without_the_daemon`, `test_refuses_when_the_daemon_stops_while_the_list_is_open` |
+| Daemon stopped, its `sessions.json` left in `/run` | restore refuses, the bar shows "off" | `test_refuses_with_a_stale_file_when_the_daemon_is_stopped`, `test_refuses_when_the_daemon_stops_while_the_list_is_open_leaving_its_file`, `test_blocks_off_with_a_stale_file` |
 | A terminal fails to start | not counted, can be retried | `test_failed_start_can_be_retried_and_is_not_counted` |
 | Two windows with the same title, no `WINDOWID` | one session each | `test_same_title_windows_go_to_different_sessions` |
 | i3 unreachable while the bar refreshes | no chip, valid JSON | `test_blocks_without_i3_has_no_chip`, `test_desktop_id_none_without_i3` |

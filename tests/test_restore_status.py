@@ -2,16 +2,18 @@ import contextlib
 import io
 import json
 import os
+import socket
 import subprocess
 import unittest
 
-from support import Sandbox, entry, write_json
+from support import Sandbox, entry, fake_session, write_json
 
 
 class RestoreStatusTest(Sandbox):
     def setUp(self):
         super().setUp()
         self.a = self.adapter()
+        self.a.daemon_alive = lambda: True
         self.d = self.a.desktop_id()
 
     def test_chip_counts_newest_pre_restart_backup_minus_running(self):
@@ -66,6 +68,7 @@ class RestoreStatusTest(Sandbox):
     def test_blocks_without_i3_has_no_chip(self):
         os.environ["I3SOCK"] = "/nonexistent/no-pid-here"
         a = self.adapter()
+        a.daemon_alive = lambda: True
         a.run = lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
         write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": []})
         a.write_backup([entry("s1")], "auto", "old", 1_000_000)
@@ -73,6 +76,27 @@ class RestoreStatusTest(Sandbox):
         with contextlib.redirect_stdout(out):
             a.cmd_blocks()
         self.assertNotIn("restore", [b.get("instance") for b in json.loads(out.getvalue())])
+
+    def test_blocks_off_with_a_stale_file(self):
+        write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": [fake_session("s1", "one")]})
+        self.a.write_backup([entry("s1"), entry("s2")], "auto", "old", 1_000_000)
+        self.a.daemon_alive = lambda: False  # sessions.json in /run outlives the daemon
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.a.cmd_blocks()
+        blocks = json.loads(out.getvalue())
+        self.assertEqual([b["instance"] for b in blocks], ["none"])
+        self.assertIn("off", blocks[0]["full_text"])
+
+    def test_daemon_alive_connects_to_the_socket(self):
+        a = self.adapter()
+        self.assertFalse(a.daemon_alive())
+        os.makedirs(self.out_dir, exist_ok=True)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+            srv.bind(a.SOCK)
+            srv.listen(1)
+            self.assertTrue(a.daemon_alive())
+        self.assertFalse(a.daemon_alive())  # the socket file is left, nobody listens
 
 
 if __name__ == "__main__":
