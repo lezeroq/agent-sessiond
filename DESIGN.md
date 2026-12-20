@@ -132,6 +132,12 @@ A session is `waiting`, `working` or `idle`, plus an `unseen` flag.
 - Hook events map to states in `STATE_FOR_EVENT`. A `Notification` of type
   `permission_prompt` or `elicitation_dialog` also means `waiting`. So does a
   subagent's `PermissionRequest`, as its prompt shows in the main session.
+- Nothing says a subagent's prompt was answered. So when that subagent's
+  next `PreToolUse` or `PostToolUse` comes, the session goes back to
+  `working` (`waiting_for`). Only that subagent counts, and only when its
+  prompt put the session into `waiting`. A wait the main session caused, by
+  its own `PermissionRequest` or `Notification`, stays until the main session
+  moves on.
 - `unseen` means the session finished a turn while you weren't looking at it.
   Focusing it or sending a new prompt clears it.
 - Notifications fire on the transition, never while you look at that session.
@@ -335,10 +341,11 @@ entries with `fake_session()`.
 | The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
 | A hook event with a non-string `session_id` | ignored; a restart skips such entries | `test_non_string_session_id_is_ignored`, `test_restore_skips_bad_ids` |
 | `/tmp` fallback created by someone else, a symlink, or group/other bits | not used | `test_only_our_own_0700_directory_is_used`, `test_untrusted_runtime_dir_is_not_used` |
+| A subagent's permission prompt is answered | back to `working` on that subagent's next tool event, not another's; a wait the main session caused stays | `test_answered_subagent_prompt_clears_waiting`, `test_main_session_prompt_is_not_cleared_by_a_subagent` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 
-The daemon's state machine and notifications have no tests yet.
+The daemon's state machine is pinned only for the cases in this table.
 
 ## Known gaps
 

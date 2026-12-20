@@ -369,7 +369,7 @@ class Session:
     PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "launch_cwd",
                "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
-               "started_ms", "user_name", "status_seen_ms")
+               "started_ms", "user_name", "status_seen_ms", "waiting_for")
 
     def __init__(self, sid):
         self.id = sid
@@ -398,6 +398,7 @@ class Session:
         self.user_name = None       # name set with /rename (from Claude's session record)
         self.status_seen_ms = 0     # statusUpdatedAt of the last applied session record
         self.last_prompt = ""
+        self.waiting_for = None     # the subagent whose permission prompt made this session wait
 
     @property
     def title(self):
@@ -627,6 +628,7 @@ class Daemon:
         if state == prev:
             return
         s.state, s.state_since_ms = state, now_ms()
+        s.waiting_for = None
         looking = self.focused == s.id
         if state == "working" and prev == "idle":
             s.turn_started_ms, s.unseen = ts, False
@@ -645,6 +647,7 @@ class Daemon:
                     self.notifier.show(s.id, f"✅ {s.title}", f"finished after {fmt_age(turn_s)}", "normal")
 
     def on_main(self, s, ev, name, ts):
+        s.waiting_for = None  # a wait from here on is the main session's own
         if name == "Notification":
             if ev.get("notification_type") in ("permission_prompt", "elicitation_dialog"):
                 s.message = ev.get("message") or s.message
@@ -674,7 +677,11 @@ class Daemon:
             sub["activity"] = ev["activity"]
         if name == "PermissionRequest":  # the prompt shows in the main session's UI
             s.message = f"[{sub['type']}] {ev.get('activity') or ''}".strip()
-            self.transition(s, "waiting", ts)
+            if s.state != "waiting":
+                self.transition(s, "waiting", ts)
+                s.waiting_for = aid
+        elif name in ("PreToolUse", "PostToolUse") and s.waiting_for == aid:
+            self.transition(s, "working", ts)  # its prompt was answered; no other event says so
 
     def on_focus(self, sid):
         s = self.sessions.get(sid) if sid else None
