@@ -64,7 +64,10 @@ ICON_NAMES = list(ICONS)
 
 NOTIFY = os.environ.get("AGENT_SESSIOND_NOTIFY", "1") != "0"
 FOCUS_CMD = os.environ.get("AGENT_SESSIOND_FOCUS_CMD", "")
-NOTIFY_TURN_S = float(os.environ.get("AGENT_SESSIOND_NOTIFY_TURN_S", "60"))
+try:
+    NOTIFY_TURN_S = float(os.environ.get("AGENT_SESSIOND_NOTIFY_TURN_S") or 60)
+except ValueError:  # a typo in the env file must not stop the daemon from starting
+    NOTIFY_TURN_S = 60.0
 
 # Main-session hook event -> state. Anything unlisted keeps the current state.
 STATE_FOR_EVENT = {

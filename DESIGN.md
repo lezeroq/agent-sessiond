@@ -288,11 +288,12 @@ Starting a session:
 
 ### Settings
 
-The adapter runs from the bar, keybindings and a systemd unit, each with its
-own environment. So it reads `AGENT_SESSIONS_*` from its environment, else
-from `~/.config/agent-sessiond.env`. A bad number falls back to the default,
-as a typo there used to make `blocks` exit every second and the watcher
-crash-loop.
+The daemon reads `AGENT_SESSIOND_*` from its environment, which systemd fills
+from `~/.config/agent-sessiond.env`. The adapter runs from the bar,
+keybindings and a systemd unit, each with its own environment. So it reads
+`AGENT_SESSIONS_*` from its environment, else from that file. In both, a bad
+or empty number falls back to the default. A typo there used to make `blocks`
+exit every second, the watcher crash-loop and the daemon not start.
 
 ### One file per component
 
@@ -319,7 +320,7 @@ entries with `fake_session()`.
 | Launch folder with spaces | one argv word | `test_default_template` |
 | The clock went back | the fresh backup stays | `test_prune_orders_by_saved_ms_not_name`, `test_backup_just_written_survives_a_clock_that_went_back` |
 | Several ignored restarts | only the last one is protected | `test_rotation_protects_only_the_last_restart` |
-| A typo in the env file | defaults, no crash | `test_bad_number_in_env_file_falls_back` |
+| A typo in the env file | defaults, no crash | `test_bad_number_in_env_file_falls_back`, `test_bad_notify_turn_falls_back` |
 | `launch_cwd` | the record wins, survives a daemon restart | `test_claude_record_cwd_wins`, `test_launch_cwd_published_and_survives_restart` |
 | The checkout moved, or its path has a space or a quote | the hook exits 0; reinstalling leaves one entry per event | `test_reinstall_from_a_new_path_replaces_the_old_hook` |
 | A hook event with a non-string `session_id` | ignored; a restart skips such entries | `test_non_string_session_id_is_ignored`, `test_restore_skips_bad_ids` |

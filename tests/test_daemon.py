@@ -17,5 +17,12 @@ class BadInputTest(Sandbox):
         self.assertEqual(list(self.daemon().Daemon().sessions), ["s1"])
 
 
+class SettingsTest(Sandbox):
+    def test_bad_notify_turn_falls_back(self):
+        for value in ("sixty", ""):
+            os.environ["AGENT_SESSIOND_NOTIFY_TURN_S"] = value
+            self.assertEqual(self.daemon().NOTIFY_TURN_S, 60)
+
+
 if __name__ == "__main__":
     unittest.main()
