@@ -350,6 +350,7 @@ entries with `fake_session()`.
 | A subagent's permission prompt is answered | back to `working` on that subagent's next tool event, not another's; a wait the main session caused stays | `test_answered_subagent_prompt_clears_waiting`, `test_main_session_prompt_is_not_cleared_by_a_subagent` |
 | Esc right after a hook (no Stop hook comes) | the record's `idle` ends the turn after 1.5 s; never ends a wait | `test_esc_right_after_a_hook_ends_the_turn`, `test_fresh_idle_record_gives_hooks_time_to_arrive`, `test_idle_record_never_ends_a_wait` |
 | Daemon restart while a session waits | a record older than the last hook doesn't win | `test_waiting_survives_a_daemon_restart` |
+| A folder or AI title that starts with "todo" | no mark; only a `/rename TODO: …` counts | `test_only_a_name_you_set_counts_as_a_mark` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

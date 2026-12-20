@@ -470,8 +470,9 @@ class Session:
 
     def to_json(self, mark, focused, icon):
         wid = self.env.get("WINDOWID", "")
-        if not mark and self.title.upper().startswith("TODO"):
-            mark = self.title  # `/rename TODO: ...` counts as a mark too
+        name = self.custom_title or self.user_name  # set by you, not Claude's title or the folder
+        if not mark and name and name.upper().startswith("TODO"):
+            mark = name  # `/rename TODO: ...` counts as a mark too
         return {
             "id": self.id,
             "agent": self.agent,

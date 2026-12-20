@@ -24,6 +24,19 @@ class SettingsTest(Sandbox):
             self.assertEqual(self.daemon().NOTIFY_TURN_S, 60)
 
 
+class MarkTest(Sandbox):
+    def test_only_a_name_you_set_counts_as_a_mark(self):
+        s = self.daemon().Session("s1")
+        s.cwd = "/home/me/todo-app"
+        self.assertIsNone(s.to_json(None, False, None)["mark"])
+        s.ai_title = "TODO list cleanup"
+        self.assertIsNone(s.to_json(None, False, None)["mark"])
+        s.user_name = "todo: later"  # /rename
+        self.assertEqual(s.to_json(None, False, None)["mark"], "todo: later")
+        s.custom_title = "TODO: x"
+        self.assertEqual(s.to_json(None, False, None)["mark"], "TODO: x")
+
+
 class SubagentPromptTest(Sandbox):
     def setUp(self):
         super().setUp()
