@@ -182,6 +182,12 @@ def kind(s):
     return "unseen" if s.get("unseen") else "idle"
 
 
+def interactive(s):
+    """False only for a headless run (`claude -p`, an SDK script). Unknown, or a field
+    missing from an older daemon, counts as interactive."""
+    return s.get("interactive") is not False
+
+
 RANK = {"waiting": 0, "unseen": 1, "working": 2, "idle": 3}
 
 
@@ -240,14 +246,15 @@ def chip(s):
 def cmd_blocks():
     doc = load() if daemon_alive() else None  # "off", not frozen states from a stale file
     base = {"name": "agent_sessions", "markup": "pango"}
+    shown = [s for s in doc["sessions"] if interactive(s)] if doc is not None else []
     if doc is None:
         out = [{**base, "instance": "none", "full_text": f'<span foreground="{C["idle"]}">{ICON} off</span>'}]
-    elif not doc["sessions"]:
+    elif not shown:
         out = [{**base, "instance": "none", "full_text": f'<span foreground="{C["idle"]}">{ICON} –</span>'}]
     else:
         # Stable left-to-right order (by start time): every icon keeps its place,
         # only colours change. Priority order is for the picker.
-        sessions = sorted(doc["sessions"], key=lambda s: s.get("started_ms") or 0)
+        sessions = sorted(shown, key=lambda s: s.get("started_ms") or 0)
         # Everything that wants attention, is busy, or is marked always gets a chip;
         # plain idle sessions fill the remaining slots and the rest collapse.
         loud = [s for s in sessions if kind(s) != "idle" or s.get("mark")]
@@ -394,7 +401,7 @@ def backup_entry(session, workspace, output):
 
 
 def snapshot(doc, tree):
-    """Every session with its window's workspace and output, in i3 tree order.
+    """Every session but headless runs, with its window's workspace and output, in i3 tree order.
 
     Windows are matched like focus does: X11 window id first, then the title
     fallback for terminals without WINDOWID. Each session is matched once;
@@ -410,7 +417,7 @@ def snapshot(doc, tree):
             for ws in content.get("nodes", []):
                 if ws.get("type") == "workspace":
                     windows += [(leaf, ws.get("name"), out.get("name")) for leaf in leaves(ws)]
-    sessions = [s for s in doc.get("sessions") or [] if s.get("id")]
+    sessions = [s for s in doc.get("sessions") or [] if s.get("id") and interactive(s)]
     by_window = {leaf.get("window"): i for i, (leaf, _, _) in enumerate(windows)}
     placed = {}  # session id -> index into windows
     for s in sessions:

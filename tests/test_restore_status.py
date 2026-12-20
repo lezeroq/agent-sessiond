@@ -77,6 +77,18 @@ class RestoreStatusTest(Sandbox):
             a.cmd_blocks()
         self.assertNotIn("restore", [b.get("instance") for b in json.loads(out.getvalue())])
 
+    def blocks(self, sessions):
+        write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": sessions})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.a.cmd_blocks()
+        return [b["instance"] for b in json.loads(out.getvalue())]
+
+    def test_blocks_leave_out_headless_sessions(self):
+        headless = {**fake_session("s1", "one"), "interactive": False}
+        self.assertEqual(self.blocks([headless]), ["none"])
+        self.assertEqual(self.blocks([headless, fake_session("s2", "two")]), ["s2"])
+
     def test_blocks_off_with_a_stale_file(self):
         write_json(os.path.join(self.out_dir, "sessions.json"), {"sessions": [fake_session("s1", "one")]})
         self.a.write_backup([entry("s1"), entry("s2")], "auto", "old", 1_000_000)

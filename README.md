@@ -176,6 +176,7 @@ and `/tmp/agent-sessiond-<uid>` must be yours with mode 0700, or nothing runs.
       "project": "webapp",
       "cwd": "/home/me/src/webapp",
       "launch_cwd": "/home/me/src",   // folder the claude process started in (resume runs here); null if unknown
+      "interactive": true,            // false: a headless run (claude -p, an SDK script); null: unknown yet
       "icon": {"name": "diamond", "glyph": "󰇈"},
       "mark": "TODO: review the PR",  // or null
       "activity": "Bash: make test",  // current tool call while working
@@ -190,6 +191,10 @@ and `/tmp/agent-sessiond-<uid>` must be yours with mode 0700, or nothing runs.
   ]
 }
 ```
+
+Headless runs (`interactive: false`) fire the same hooks, so they are listed,
+but they get no notifications, and the i3 adapter leaves them out of the bar
+and the backups. A missing `interactive` (an older daemon) counts as true.
 
 `sessions.txt` holds a one-line summary such as `❗1 ⚙2 ✳5`. Fields starting
 with `_` are internal. New fields may be added; existing ones keep their meaning.

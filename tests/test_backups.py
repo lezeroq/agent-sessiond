@@ -29,6 +29,12 @@ class SnapshotTest(Sandbox):
         tree = fake_tree(("eDP-1", [("1", [(101, 33, "✳ x")]), ("2", [(102, 22, "✳ x")])]))
         self.assertEqual({s["id"]: s["workspace"] for s in a.snapshot(doc, tree)}, {"a": "1", "b": "2"})
 
+    def test_headless_sessions_are_not_backed_up(self):
+        a = self.adapter()
+        doc = {"sessions": [{**fake_session("s1", "one"), "interactive": False},
+                            {**fake_session("s2", "two"), "interactive": None}, fake_session("s3", "three")]}
+        self.assertEqual([s["id"] for s in a.snapshot(doc, fake_tree())], ["s2", "s3"])
+
     def test_title_change_keeps_state_key(self):
         a = self.adapter()
         self.assertEqual(a.state_key([entry("s1")]), a.state_key([{**entry("s1"), "title": "renamed"}]))

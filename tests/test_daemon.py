@@ -77,10 +77,10 @@ class RecordStatusTest(Sandbox):
     def hook(self, name, ts):
         self.d.apply({"event": name, "session_id": "s1", "pid": self.pid, "pid_start": self.start, "ts_ms": ts})
 
-    def record(self, status, updated_ms):
+    def record(self, status, updated_ms, **extra):
         write_json(os.path.join(self.claude_dir, "sessions", f"{self.pid}.json"),
                    {"pid": self.pid, "sessionId": "s1", "procStart": str(self.start),
-                    "status": status, "statusUpdatedAt": updated_ms})
+                    "status": status, "statusUpdatedAt": updated_ms, **extra})
 
     def state_after_discover(self):
         self.d.discover()
@@ -108,6 +108,29 @@ class RecordStatusTest(Sandbox):
         self.record("busy", self.t - 60_000)  # older than the last hook
         self.d = self.m.Daemon()
         self.assertEqual(self.state_after_discover(), "waiting")
+
+
+    def interactive(self):
+        return self.d.sessions["s1"].to_json(None, False, None)["interactive"]
+
+    def test_headless_run_is_marked_and_never_announced(self):
+        shown = []
+        self.d.notifier.show = lambda *args: shown.append(args)
+        self.hook("UserPromptSubmit", self.t)
+        self.assertIsNone(self.interactive())  # no record seen yet
+        self.record("busy", self.t, kind="interactive", entrypoint="sdk-cli")  # what `claude -p` writes
+        self.d.discover()
+        self.hook("PermissionRequest", self.t + 1_000)
+        self.hook("Stop", self.t + 120_000)
+        self.assertEqual((self.interactive(), shown), (False, []))
+
+    def test_terminal_session_is_interactive(self):
+        self.record("idle", self.t, kind="interactive", entrypoint="cli")
+        self.d.discover()
+        self.assertIs(self.interactive(), True)
+        self.record("idle", self.t)  # an older Claude Code writes neither field
+        self.d.discover()
+        self.assertIsNone(self.interactive())
 
 
 if __name__ == "__main__":

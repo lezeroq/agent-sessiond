@@ -179,6 +179,22 @@ session shows up on a pid, any other session on that pid is dropped
 - A new session's icon is derived from its id, skipping icons other live
   sessions use, and stored with the marks.
 
+### Headless runs
+
+`claude -p` and SDK scripts fire the same hooks as a terminal session. They
+got chips and notifications, and the watcher backed them up with no
+workspace, so a restore reopened finished one-shot jobs.
+
+Claude's per-process record tells them apart, but not by `kind`. On
+2026-12-20, `claude -p` wrote a record with `"kind": "interactive"`, like a
+terminal session, and `"entrypoint": "sdk-cli"` instead of `"cli"`. It is
+deleted when the process exits. So the daemon publishes `interactive`
+(`record_interactive()`): false when the record's entrypoint starts with
+`sdk` or its kind isn't `interactive`, true for other records, null until a
+record is found. It sends no notifications for headless sessions. The
+adapter leaves them out of the chips and the backups, and so out of the `↻`
+count. A missing field, from an older daemon, counts as interactive.
+
 ### `launch_cwd`, not `cwd`
 
 `claude --resume <id>` only works from the folder the session was started in.
@@ -361,6 +377,7 @@ entries with `fake_session()`.
 | Daemon restart while a session waits | a record older than the last hook doesn't win | `test_waiting_survives_a_daemon_restart` |
 | A folder or AI title that starts with "todo" | no mark; only a `/rename TODO: …` counts | `test_only_a_name_you_set_counts_as_a_mark` |
 | Focus moves to an empty workspace | you look at no session | `test_empty_workspace_means_no_window`, `test_workspace_focus_reads_the_focused_window` |
+| `claude -p` or an SDK script | no notifications, no chip, not backed up; unknown counts as interactive | `test_headless_run_is_marked_and_never_announced`, `test_terminal_session_is_interactive`, `test_blocks_leave_out_headless_sessions`, `test_headless_sessions_are_not_backed_up` |
 | `notify-send` older than 0.7.10 | plain notifications from then on | `test_old_notify_send_falls_back_to_the_plain_form` |
 | No `busctl` on PATH | closing a notification doesn't crash the daemon | `test_close_without_busctl` |
 

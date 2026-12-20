@@ -370,7 +370,8 @@ class Session:
                "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
                "started_ms", "user_name", "status_seen_ms", "waiting_for",
-               "last_event", "last_event_ms")  # so an older record can't win after a restart
+               "last_event", "last_event_ms",  # so an older record can't win after a restart
+               "interactive")
 
     def __init__(self, sid):
         self.id = sid
@@ -400,6 +401,7 @@ class Session:
         self.status_seen_ms = 0     # statusUpdatedAt of the last applied session record
         self.last_prompt = ""
         self.waiting_for = None     # the subagent whose permission prompt made this session wait
+        self.interactive = None     # False: a headless run (`claude -p`, SDK); None: no record yet
 
     @property
     def title(self):
@@ -484,6 +486,7 @@ class Session:
             "project": self.project,
             "cwd": self.cwd,
             "launch_cwd": self.launch_cwd,
+            "interactive": self.interactive,
             "mark": mark,
             "icon": {"name": icon, "glyph": chr(ICONS[icon])} if icon in ICONS else None,
             "started_ms": self.started_ms,
@@ -632,11 +635,12 @@ class Daemon:
         s.state, s.state_since_ms = state, now_ms()
         s.waiting_for = None
         looking = self.focused == s.id
+        headless = s.interactive is False  # nobody sits at a `claude -p` run to be told
         if state == "working" and prev == "idle":
             s.turn_started_ms, s.unseen = ts, False
         if state != "waiting":
             s.message = ""
-        if state == "waiting" and not looking:
+        if state == "waiting" and not looking and not headless:
             self.notifier.show(s.id, f"❗ {s.title}", s.message or "needs your input", "critical")
         elif prev == "waiting":
             self.notifier.close(s.id)
@@ -645,7 +649,7 @@ class Daemon:
             turn_s = (ts - (s.turn_started_ms or ts)) / 1000
             if not looking:
                 s.unseen = True
-                if turn_s >= NOTIFY_TURN_S:
+                if turn_s >= NOTIFY_TURN_S and not headless:
                     self.notifier.show(s.id, f"✅ {s.title}", f"finished after {fmt_age(turn_s)}", "normal")
 
     def on_main(self, s, ev, name, ts):
@@ -742,6 +746,7 @@ class Daemon:
                 if found:
                     s.transcript, s.transcript_pos = found[0], 0
             s.user_name = rec.get("name") if rec.get("nameSource") == "user" else None
+            s.interactive = record_interactive(rec)
             # Hooks are richer (they know about permission prompts), so the record's
             # coarse status only wins when it is clearly newer than the last hook event.
             upd = rec.get("statusUpdatedAt") or 0
@@ -809,6 +814,16 @@ def record_state(status):
     if any(w in status for w in ("wait", "permission", "input", "approval")):
         return "waiting"
     return None
+
+
+def record_interactive(rec):
+    """False for a headless run (`claude -p`, an SDK script), True for a terminal session,
+    None if the record doesn't say (an older Claude Code)."""
+    kind, entry = rec.get("kind"), rec.get("entrypoint")
+    if kind is None and entry is None:
+        return None
+    # `claude -p` writes kind "interactive" too: only its entrypoint, "sdk-cli", differs.
+    return kind in (None, "interactive") and not str(entry or "").startswith("sdk")
 
 
 def fmt_age(seconds):
