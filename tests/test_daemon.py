@@ -89,6 +89,13 @@ class RecordStatusTest(Sandbox):
         self.record("idle", self.t + 500)
         self.assertEqual(self.state_after_discover(), "waiting")
 
+    def test_waiting_survives_a_daemon_restart(self):
+        self.hook("PermissionRequest", self.t)
+        self.d.publish()
+        self.record("busy", self.t - 60_000)  # older than the last hook
+        self.d = self.m.Daemon()
+        self.assertEqual(self.state_after_discover(), "waiting")
+
 
 if __name__ == "__main__":
     unittest.main()

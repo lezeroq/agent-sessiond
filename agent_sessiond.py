@@ -369,7 +369,8 @@ class Session:
     PERSIST = ("id", "agent", "state", "state_since_ms", "unseen", "cwd", "launch_cwd",
                "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
-               "started_ms", "user_name", "status_seen_ms", "waiting_for")
+               "started_ms", "user_name", "status_seen_ms", "waiting_for",
+               "last_event", "last_event_ms")  # so an older record can't win after a restart
 
     def __init__(self, sid):
         self.id = sid
