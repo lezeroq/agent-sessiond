@@ -51,5 +51,44 @@ class SubagentPromptTest(Sandbox):
         self.assertEqual(self.ev("PostToolUse", "a1"), "waiting")
 
 
+class RecordStatusTest(Sandbox):
+    """The status in Claude's per-process record against the hook events."""
+
+    def setUp(self):
+        super().setUp()
+        self.m = self.daemon()
+        self.d = self.m.Daemon()
+        self.pid, self.start = os.getpid(), self.m.proc_stat(os.getpid())[2]
+        self.t = self.m.now_ms() - 10_000
+
+    def hook(self, name, ts):
+        self.d.apply({"event": name, "session_id": "s1", "pid": self.pid, "pid_start": self.start, "ts_ms": ts})
+
+    def record(self, status, updated_ms):
+        write_json(os.path.join(self.claude_dir, "sessions", f"{self.pid}.json"),
+                   {"pid": self.pid, "sessionId": "s1", "procStart": str(self.start),
+                    "status": status, "statusUpdatedAt": updated_ms})
+
+    def state_after_discover(self):
+        self.d.discover()
+        return self.d.sessions["s1"].state
+
+    def test_esc_right_after_a_hook_ends_the_turn(self):
+        self.hook("PreToolUse", self.t)
+        self.record("idle", self.t + 500)  # Esc: Claude Code fires no Stop hook
+        self.assertEqual(self.state_after_discover(), "idle")
+
+    def test_fresh_idle_record_gives_hooks_time_to_arrive(self):
+        now = self.m.now_ms()
+        self.hook("PreToolUse", now - 600)
+        self.record("idle", now - 100)
+        self.assertEqual(self.state_after_discover(), "working")
+
+    def test_idle_record_never_ends_a_wait(self):
+        self.hook("PermissionRequest", self.t)
+        self.record("idle", self.t + 500)
+        self.assertEqual(self.state_after_discover(), "waiting")
+
+
 if __name__ == "__main__":
     unittest.main()

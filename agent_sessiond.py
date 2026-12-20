@@ -712,6 +712,7 @@ class Daemon:
             names = os.listdir(CLAUDE_SESSIONS)
         except OSError:
             return
+        now = now_ms()
         for fname in names:
             if not fname.endswith(".json"):
                 continue
@@ -743,7 +744,10 @@ class Daemon:
             # coarse status only wins when it is clearly newer than the last hook event.
             upd = rec.get("statusUpdatedAt") or 0
             state = record_state(rec.get("status"))
-            if state and upd > s.status_seen_ms and upd > s.last_event_ms + 1500:
+            # Esc fires no Stop hook: an idle record with no hook event since then, for
+            # 1.5 s, ends the turn. Never a wait: hooks know about prompts, records lag.
+            esc = state == "idle" and s.state == "working" and s.last_event_ms < upd <= now - 1500
+            if state and upd > s.status_seen_ms and (upd > s.last_event_ms + 1500 or esc):
                 s.status_seen_ms = upd
                 self.transition(s, state, upd)
 
