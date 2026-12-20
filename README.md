@@ -193,8 +193,9 @@ and `/tmp/agent-sessiond-<uid>` must be yours with mode 0700, or nothing runs.
 ```
 
 Headless runs (`interactive: false`) fire the same hooks, so they are listed,
-but they get no notifications, and the i3 adapter leaves them out of the bar
-and the backups. A missing `interactive` (an older daemon) counts as true.
+but they get no notifications. The i3 adapter leaves them out of the bar,
+the picker and the backups, and never reports one as focused. A missing
+`interactive` (an older daemon) counts as true.
 
 `sessions.txt` holds a one-line summary such as `❗1 ⚙2 ✳5`. Fields starting
 with `_` are internal. New fields may be added; existing ones keep their meaning.

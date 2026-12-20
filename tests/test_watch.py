@@ -1,6 +1,6 @@
 import unittest
 
-from support import Sandbox, fake_tree
+from support import Sandbox, fake_session, fake_tree
 
 
 def no_tree():
@@ -32,6 +32,23 @@ class FocusChangeTest(Sandbox):
         self.assertEqual(self.a.focus_change({"change": "title", "container": unfocused}, no_tree), (False, None))
         self.assertEqual(self.a.focus_change({"change": "new", "container": con}, no_tree), (False, None))
         self.assertEqual(self.a.focus_change({"change": "init", "current": {}}, no_tree), (False, None))
+
+
+class HeadlessChildTest(Sandbox):
+    """`claude -p` run from a session's Bash tool inherits its WINDOWID."""
+
+    def setUp(self):
+        super().setUp()
+        self.a = self.adapter()
+        self.parent = {**fake_session("p", "parent", wid=11), "state": "working"}
+        self.child = {**fake_session("c", "child", wid=11), "state": "waiting", "interactive": False}
+
+    def test_watcher_reports_the_parent(self):
+        leaf = {"id": 1, "window": 11, "name": "✳ child", "focused": True}
+        self.assertIs(self.a.session_for_window(leaf, [self.child, self.parent]), self.parent)
+
+    def test_pick_and_next_leave_it_out(self):
+        self.assertEqual(self.a.ordered([self.child, self.parent]), [self.parent])
 
 
 if __name__ == "__main__":

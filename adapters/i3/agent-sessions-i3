@@ -192,7 +192,8 @@ RANK = {"waiting": 0, "unseen": 1, "working": 2, "idle": 3}
 
 
 def ordered(sessions):
-    return sorted(sessions, key=lambda s: (RANK[kind(s)], not s.get("mark"), -s["state_since_ms"]))
+    """Interactive sessions in picker order."""
+    return sorted(filter(interactive, sessions), key=lambda s: (RANK[kind(s)], not s.get("mark"), -s["state_since_ms"]))
 
 
 def glyph(s):
@@ -353,6 +354,8 @@ def window_for(session, tree=None):
 
 
 def session_for_window(leaf, sessions):
+    # a `claude -p` run from a session's Bash tool inherits its WINDOWID: never report it
+    sessions = [s for s in sessions if interactive(s)]
     for s in sessions:
         if (s.get("window") or {}).get("x11_window_id") == leaf.get("window"):
             return s
