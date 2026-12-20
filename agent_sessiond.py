@@ -371,7 +371,7 @@ class Session:
                "transcript", "transcript_pos", "ai_title", "custom_title", "last_prompt",  # scan state
                "pid", "pid_start", "terminal_pid", "env", "turn_started_ms",
                "started_ms", "user_name", "status_seen_ms", "waiting_on", "state_before_wait",
-               "last_event", "last_event_ms",  # so an older record can't win after a restart
+               "last_event", "last_event_ms", "state_event_ms",  # so an older record can't win after a restart
                "interactive")
 
     def __init__(self, sid):
@@ -383,6 +383,7 @@ class Session:
         self.turn_started_ms = None
         self.last_event = None
         self.last_event_ms = 0
+        self.state_event_ms = 0     # last main-session event in STATE_FOR_EVENT
         self.activity = ""
         self.message = ""
         self.cwd = None
@@ -682,6 +683,7 @@ class Daemon:
             return
         if name not in STATE_FOR_EVENT:
             return
+        s.state_event_ms = ts
         if name == "UserPromptSubmit":
             s.turn_started_ms, s.unseen = ts, False
         if ev.get("activity"):
@@ -774,9 +776,10 @@ class Daemon:
             # coarse status only wins when it is clearly newer than the last hook event.
             upd = rec.get("statusUpdatedAt") or 0
             state = record_state(rec.get("status"))
-            # Esc fires no Stop hook: an idle record with no hook event since then, for
-            # 1.5 s, ends the turn. Never a wait: hooks know about prompts, records lag.
-            esc = state == "idle" and s.state == "working" and s.last_event_ms < upd <= now - 1500
+            # Esc fires no Stop hook: an idle record with no main-session state event since
+            # then, for 1.5 s, ends the turn. Subagent events don't count: Esc stops subagents
+            # too. Never a wait: hooks know about prompts, records lag.
+            esc = state == "idle" and s.state == "working" and s.state_event_ms < upd <= now - 1500
             if state and upd > s.status_seen_ms and (upd > s.last_event_ms + 1500 or esc):
                 s.status_seen_ms = upd
                 self.transition(s, state, upd)

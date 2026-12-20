@@ -133,6 +133,14 @@ class RecordStatusTest(Sandbox):
         self.record("idle", self.t + 500)  # Esc: Claude Code fires no Stop hook
         self.assertEqual(self.state_after_discover(), "idle")
 
+    def test_esc_with_a_subagent_event_after_it_still_ends_the_turn(self):
+        self.hook("PreToolUse", self.t)
+        self.record("idle", self.t + 500)
+        self.d.apply({"event": "SubagentStop", "session_id": "s1", "agent_id": "a1", "ts_ms": self.t + 510})
+        self.d.publish()
+        self.d = self.m.Daemon()  # and across a daemon restart
+        self.assertEqual(self.state_after_discover(), "idle")
+
     def test_fresh_idle_record_gives_hooks_time_to_arrive(self):
         now = self.m.now_ms()
         self.hook("PreToolUse", now - 600)

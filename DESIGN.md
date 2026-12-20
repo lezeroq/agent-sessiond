@@ -127,9 +127,12 @@ gone, or whose process start time doesn't match, is ignored.
 The record's coarse status only wins when it is more than 1.5 s newer than the
 last hook event, as hooks know more. One exception is Esc. Claude Code fires
 no Stop hook on an interrupt, so the record's `idle` is the only sign. A
-`working` session whose record says `idle`, with no hook event since that
-record, goes idle once the record is 1.5 s old. A record never ends a
-`waiting` this way: hooks know about prompts, and records may lag.
+`working` session whose record says `idle`, with no main-session event in
+`STATE_FOR_EVENT` since that record (`state_event_ms`), goes idle once the
+record is 1.5 s old. Other events don't count: Esc stops the subagents too,
+and their last events or a `SubagentStop` can land just after the record. A
+record never ends a `waiting` this way: hooks know about prompts, and
+records may lag.
 
 The records are Claude Code's internal format. If it changes, discovery
 stops, and hook tracking keeps working.
@@ -385,6 +388,7 @@ entries with `fake_session()`.
 | `/tmp` fallback created by someone else, a symlink, or group/other bits | not used | `test_only_our_own_0700_directory_is_used`, `test_untrusted_runtime_dir_is_not_used` |
 | A subagent's permission prompt is answered | back to `working` on that subagent's next tool event, not another's; a wait the main session caused stays | `test_answered_subagent_prompt_clears_waiting`, `test_main_session_prompt_is_not_cleared_by_a_subagent` |
 | Esc right after a hook (no Stop hook comes) | the record's `idle` ends the turn after 1.5 s; never ends a wait | `test_esc_right_after_a_hook_ends_the_turn`, `test_fresh_idle_record_gives_hooks_time_to_arrive`, `test_idle_record_never_ends_a_wait` |
+| Esc, then a subagent event a few ms after the record | still ends the turn, also across a daemon restart | `test_esc_with_a_subagent_event_after_it_still_ends_the_turn` |
 | Daemon restart while a session waits | a record older than the last hook doesn't win | `test_waiting_survives_a_daemon_restart` |
 | A folder or AI title that starts with "todo" | no mark; only a `/rename TODO: …` counts | `test_only_a_name_you_set_counts_as_a_mark` |
 | Focus moves to an empty workspace | you look at no session | `test_empty_workspace_means_no_window`, `test_workspace_focus_reads_the_focused_window` |
